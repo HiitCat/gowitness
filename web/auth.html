@@ -45,8 +45,21 @@ th{color:hsl(var(--muted-fg));font-weight:500}
 th,td{padding:12px 8px;border-bottom:1px solid hsl(var(--border));overflow-wrap:anywhere}
 tr:last-child td{border-bottom:0}
 td:last-child{text-align:right}
+td code{padding:2px 6px;font-size:12px;word-break:normal}
+td.tool{white-space:nowrap;overflow-wrap:normal;width:1%}
+td.tool label{display:inline;cursor:pointer}
+td.check{width:1%}
+td.badges{width:1%;white-space:nowrap}
+input[type=checkbox]{width:16px;height:16px;accent-color:hsl(var(--fg));cursor:pointer}
+pre{background:hsl(var(--muted));border-radius:6px;padding:12px;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+h3{font-size:14px;font-weight:600}
+.badge{display:inline-block;margin:2px 0 2px 4px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid hsl(var(--border));color:hsl(var(--muted-fg));white-space:nowrap}
+.badge.warn{color:hsl(38 92% 50%)}
+.badge.off{color:hsl(var(--destructive))}
+.stack{display:grid;gap:8px}
 section{scroll-margin-top:16px}
-.between{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.between{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.between>.pill{flex-shrink:0}
 .pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid hsl(var(--border))}
 .pill.on{color:hsl(142 70% 45%)}
 .pill.off{color:hsl(var(--destructive))}
@@ -70,18 +83,41 @@ section{scroll-margin-top:16px}
 </div>
 </body></html>{{end}}
 
+{{/* the argument is the active tab: "settings" or "mcp" */}}
 {{define "header"}}<header>
   <a class="brand" href="/">{{template "logo"}} gowitness, v3</a>
   <a class="nav" href="/"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg> Dashboard</a>
   <a class="nav" href="/gallery"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg> Gallery</a>
   <a class="nav" href="/overview"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18M3 9h18M3 15h18"/></svg> Overview</a>
   <a class="nav" href="/submit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7M16 5h6M19 2v6"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg> New Probe</a>
-  <a class="nav active" href="/settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings</a>
+  <a class="nav{{if eq . "mcp"}} active{{end}}" href="/settings/mcp"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg> MCP</a>
+  <a class="nav{{if eq . "settings"}} active{{end}}" href="/settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings</a>
   <form class="spacer" method="post" action="/logout"><button class="outline">Logout</button></form>
 </header>{{end}}
 
+{{/* create / list / revoke keys, the argument is a keysBlock */}}
+{{define "keys"}}
+    {{if .NewKey}}
+    <div style="display:grid;gap:8px">
+      <p><b>Your new key.</b> <span class="muted">Copy it now, it will not be shown again.</span></p>
+      <div class="row"><code>{{.NewKey}}</code>
+        <button type="button" class="outline" onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent).then(()=>this.textContent='Copied')">Copy</button></div>
+    </div>
+    {{end}}
+    <form class="row" method="post" action="{{.Action}}">
+      <input name="name" placeholder="Key name, e.g. recon-pipeline" aria-label="Key name" maxlength="64" required><button>Create</button>
+    </form>
+    {{if .Keys}}
+    <table>
+      <tr><th>Name</th><th>Created</th><th></th></tr>
+      {{range .Keys}}<tr><td>{{.Name}}</td><td class="muted">{{.CreatedAt.Format "2006-01-02"}}</td>
+        <td><form method="post" action="{{$.Action}}/revoke" onsubmit="return confirm('Revoke this key?')"><input type="hidden" name="id" value="{{.ID}}"><button class="danger">Revoke</button></form></td></tr>{{end}}
+    </table>
+    {{else}}<p class="muted">No key yet.</p>{{end}}
+{{end}}
+
 {{define "settings"}}{{template "head" "Settings"}}
-{{template "header"}}
+{{template "header" "settings"}}
 <main>
   <div><h1>Settings</h1><p class="muted">Signed in as <b>{{.User}}</b>.</p></div>
 
@@ -102,29 +138,13 @@ section{scroll-margin-top:16px}
   </section>
 
   <section id="keys" class="card">
-    <div><h2>API keys</h2><p class="muted">Send a key in the <b>X-API-Key</b> header to call the API. A key gives full access to the API.</p></div>
-    {{if .NewKey}}
-    <div style="display:grid;gap:8px">
-      <p><b>Your new key.</b> <span class="muted">Copy it now, it will not be shown again.</span></p>
-      <div class="row"><code id="key">{{.NewKey}}</code>
-        <button type="button" class="outline" onclick="navigator.clipboard.writeText(document.getElementById('key').textContent).then(()=>this.textContent='Copied')">Copy</button></div>
-    </div>
-    {{end}}
-    <form class="row" method="post" action="/settings/keys">
-      <input name="name" placeholder="Key name, e.g. recon-pipeline" aria-label="Key name" maxlength="64" required><button>Create</button>
-    </form>
-    {{if .Keys}}
-    <table>
-      <tr><th>Name</th><th>Created</th><th></th></tr>
-      {{range .Keys}}<tr><td>{{.Name}}</td><td class="muted">{{.CreatedAt.Format "2006-01-02"}}</td>
-        <td><form method="post" action="/settings/keys/revoke" onsubmit="return confirm('Revoke this key?')"><input type="hidden" name="id" value="{{.ID}}"><button class="danger">Revoke</button></form></td></tr>{{end}}
-    </table>
-    {{else}}<p class="muted">No API key yet.</p>{{end}}
+    <div><h2>API keys</h2><p class="muted">For the REST API and the screenshots, sent as <b>X-API-Key</b> or <b>Authorization: Bearer</b>. A key gives full access to the API. MCP clients use MCP keys, in the <a href="/settings/mcp#keys"><u>MCP tab</u></a>.</p></div>
+    {{template "keys" .Keys}}
   </section>
 
   <section id="api" class="card">
     <div class="between">
-      <div><h2>API authentication</h2><p class="muted">Applies to <b>/api</b> and <b>/screenshots</b>. The web interface always requires a login, the API documentation (<b>/swagger</b>) is always public.</p></div>
+      <div><h2>API authentication</h2><p class="muted">Applies to <b>/api</b>, <b>/screenshots</b> and the MCP server (<b>/mcp</b>). The web interface always requires a login, the API documentation (<b>/swagger</b>) is always public.</p></div>
       {{if .APIAuth}}<span class="pill on">Enabled</span>{{else}}<span class="pill off">Disabled</span>{{end}}
     </div>
     {{if .APIAuth}}
@@ -132,9 +152,74 @@ section{scroll-margin-top:16px}
       <input type="hidden" name="state" value="off"><button class="danger">Disable API authentication</button>
     </form>
     {{else}}
-    <p class="error">The API is public: anyone who can reach this server can read the results, submit URLs and delete results.</p>
+    <p class="error">The API is public: anyone who can reach this server can read the results, submit URLs and delete results, also through the MCP server if it is enabled.</p>
     <form method="post" action="/settings/api-auth"><input type="hidden" name="state" value="on"><button>Enable API authentication</button></form>
     {{end}}
   </section>
 </main>
+</body></html>{{end}}
+
+{{define "mcp"}}{{template "head" "MCP"}}
+{{template "header" "mcp"}}
+<main>
+  <div><h1>MCP server</h1><p class="muted">Let an LLM client (Claude, Cursor, VS Code...) use gowitness through the <a href="https://modelcontextprotocol.io" target="_blank" rel="noopener noreferrer"><u>Model Context Protocol</u></a>.</p></div>
+
+  <section id="server" class="card">
+    <div class="between">
+      <div><h2>Server</h2><p class="muted">Streamable HTTP transport on <b>/mcp</b>, on the same port as the web interface.</p></div>
+      {{if .Enabled}}<span class="pill on">Enabled</span>{{else}}<span class="pill off">Disabled</span>{{end}}
+    </div>
+    {{if .Enabled}}
+    {{if not .APIAuth}}<p class="error">API authentication is disabled in Settings: anyone who can reach this server can use the MCP tools.</p>{{end}}
+    <form method="post" action="/settings/mcp/state"><input type="hidden" name="state" value="off"><button class="outline">Disable MCP server</button></form>
+    {{else}}
+    <form method="post" action="/settings/mcp/state"><input type="hidden" name="state" value="on"><button>Enable MCP server</button></form>
+    {{end}}
+  </section>
+
+  <section id="keys" class="card">
+    <div><h2>MCP keys</h2><p class="muted">Keys for MCP clients, sent as <b>X-API-Key</b> or <b>Authorization: Bearer</b>. They only work on <b>/mcp</b>, not on the REST API.{{if not .APIAuth}} Not needed while API authentication is disabled.{{end}}</p></div>
+    {{template "keys" .Keys}}
+  </section>
+
+  <section id="connect" class="card">
+    <div><h2>Connect a client</h2><p class="muted">Replace <b>gwmcp_YOUR_KEY</b> with an MCP key. Full guide in MCP.md.</p></div>
+    <div class="stack"><h3>Endpoint</h3>
+      <div class="row"><code id="endpoint"><span class="origin"></span>/mcp</code><button type="button" class="outline" data-copy="endpoint">Copy</button></div></div>
+    <div class="stack"><h3>Claude Code</h3>
+      <pre id="claude-code">claude mcp add --transport http gowitness <span class="origin"></span>/mcp --header "X-API-Key: gwmcp_YOUR_KEY"</pre>
+      <div><button type="button" class="outline" data-copy="claude-code">Copy</button></div></div>
+    <div class="stack"><h3>Claude Desktop, Cursor and other JSON configs</h3>
+      <pre id="json-config">{
+  "mcpServers": {
+    "gowitness": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "<span class="origin"></span>/mcp", "--header", "Authorization:${GOWITNESS_AUTH}"],
+      "env": { "GOWITNESS_AUTH": "Bearer gwmcp_YOUR_KEY" }
+    }
+  }
+}</pre>
+      <div><button type="button" class="outline" data-copy="json-config">Copy</button></div></div>
+  </section>
+
+  <form id="tools" class="card" method="post" action="/settings/mcp/tools">
+    <div><h2>Tools</h2><p class="muted">Only checked tools are offered to clients. Reconnect the client after a change.</p></div>
+    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+    <table>
+      <tr><th></th><th>Tool</th><th>Description</th><th></th></tr>
+      {{range .Tools}}<tr>
+        <td class="check"><input type="checkbox" name="tool" value="{{.Name}}" id="tool-{{.Name}}"{{if .Enabled}} checked{{end}}></td>
+        <td class="tool"><label for="tool-{{.Name}}"><code>{{.Name}}</code></label></td>
+        <td>{{.Summary}}</td>
+        <td class="badges">{{if .ReadOnly}}<span class="badge">read-only</span>{{end}}{{if .Web}}<span class="badge warn">browses URLs</span>{{end}}{{if .Destructive}}<span class="badge off">destructive</span>{{end}}</td>
+      </tr>{{end}}
+    </table>
+    <div><button>Save tools</button></div>
+  </form>
+</main>
+<script>
+for (const e of document.querySelectorAll(".origin")) e.textContent = location.origin;
+for (const b of document.querySelectorAll("[data-copy]")) b.onclick = () =>
+  navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(() => b.textContent = "Copied");
+</script>
 </body></html>{{end}}

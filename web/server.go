@@ -80,6 +80,30 @@ func (s *Server) Run() {
 	r.Get("/login", auth.LoginPage)
 	r.Post("/login", auth.Login)
 	r.Post("/logout", auth.Logout)
+
+	apiRouter := chi.NewRouter()
+	apiRouter.Use(isJSON)
+	apiRouter.Get("/ping", apih.PingHandler)
+	apiRouter.Get("/statistics", apih.StatisticsHandler)
+	apiRouter.Get("/wappalyzer", apih.WappalyzerHandler)
+	apiRouter.Post("/search", apih.SearchHandler)
+	apiRouter.Post("/submit", apih.SubmitHandler)
+	apiRouter.Post("/submit/single", apih.SubmitSingleHandler)
+	apiRouter.Get("/results/gallery", apih.GalleryHandler)
+	apiRouter.Get("/results/list", apih.ListHandler)
+	apiRouter.Get("/results/detail/{id}", apih.DetailHandler)
+	apiRouter.Post("/results/delete", apih.DeleteResultHandler)
+	apiRouter.Get("/results/technology", apih.TechnologyListHandler)
+	r.Mount("/api", apiRouter)
+
+	// MCP server, it calls the api router in process
+	mcp, err := NewMCP(apih.DB, apiRouter, s.ScreenshotPath, auth)
+	if err != nil {
+		log.Error("could not set up the MCP server", "err", err)
+		return
+	}
+	r.Handle("/mcp", mcp)
+
 	r.Route("/settings", func(r chi.Router) {
 		r.Use(auth.RequireSession)
 		r.Get("/", auth.Settings)
@@ -87,22 +111,11 @@ func (s *Server) Run() {
 		r.Post("/keys", auth.CreateKey)
 		r.Post("/keys/revoke", auth.RevokeKey)
 		r.Post("/api-auth", auth.SetAPIAuth)
-	})
-
-	r.Route("/api", func(r chi.Router) {
-		r.Use(isJSON)
-		r.Get("/ping", apih.PingHandler)
-		r.Get("/statistics", apih.StatisticsHandler)
-		r.Get("/wappalyzer", apih.WappalyzerHandler)
-		r.Post("/search", apih.SearchHandler)
-		r.Post("/submit", apih.SubmitHandler)
-		r.Post("/submit/single", apih.SubmitSingleHandler)
-
-		r.Get("/results/gallery", apih.GalleryHandler)
-		r.Get("/results/list", apih.ListHandler)
-		r.Get("/results/detail/{id}", apih.DetailHandler)
-		r.Post("/results/delete", apih.DeleteResultHandler)
-		r.Get("/results/technology", apih.TechnologyListHandler)
+		r.Get("/mcp", mcp.Page)
+		r.Post("/mcp/state", mcp.SetState)
+		r.Post("/mcp/tools", mcp.SetTools)
+		r.Post("/mcp/keys", mcp.CreateKey)
+		r.Post("/mcp/keys/revoke", mcp.RevokeKey)
 	})
 
 	// screenshot files

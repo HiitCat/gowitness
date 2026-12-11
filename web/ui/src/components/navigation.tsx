@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { ImageIcon, ImagePlusIcon, LayoutDashboardIcon, ScanIcon, SearchIcon, SettingsIcon, TableIcon } from "lucide-react";
+import { BotIcon, ImageIcon, ImagePlusIcon, LayoutDashboardIcon, ScanIcon, SearchIcon, SettingsIcon, TableIcon } from "lucide-react";
 import { Form, NavLink, useSubmit } from "react-router";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -16,6 +16,7 @@ const navs = [
 
 // pages rendered by the Go server (web/auth.html), so plain links, not router links
 const serverNavs = [
+  { name: `MCP`, icon: <BotIcon className="mr-2 h-4 w-4" />, href: `/settings/mcp` },
   { name: `Settings`, icon: <SettingsIcon className="mr-2 h-4 w-4" />, href: `/settings` }
 ];
 

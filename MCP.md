@@ -1,0 +1,134 @@
+# gowitness MCP server
+
+This fork includes a [Model Context Protocol](https://modelcontextprotocol.io) server, so that an LLM client (Claude Code, Claude Desktop, Cursor, VS Code, n8n...) can use gowitness: browse and search results, look at screenshots, and capture new URLs.
+
+- Runs inside `gowitness report server`, on the same port, at **`/mcp`**.
+- Transport: **Streamable HTTP** (protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`).
+- Authentication: **MCP keys**, created in the MCP tab. They only work on `/mcp`, and API keys do not work on `/mcp`.
+- **Disabled by default**, enabled from the **MCP** tab, where each tool can be turned on or off.
+
+## enable it
+
+1. Start the report server: `gowitness report server`.
+2. Sign in, open the **MCP** tab and click **Enable MCP server**.
+3. In **MCP keys**, create a key for your client.
+4. In **Tools**, uncheck what the LLM should not use, then **Save tools**.
+
+The **MCP** tab shows the endpoint URL and ready to copy client configurations.
+
+## connect a client
+
+Replace `https://gowitness.example` with your server and `gwmcp_YOUR_KEY` with an MCP key. The key can be sent as `X-API-Key: gwmcp_...` or `Authorization: Bearer gwmcp_...`.
+
+### Claude Code
+
+```text
+claude mcp add --transport http gowitness https://gowitness.example/mcp --header "X-API-Key: gwmcp_YOUR_KEY"
+```
+
+Check with `claude mcp list`, or `/mcp` inside Claude Code.
+
+### clients with Streamable HTTP support
+
+Most recent clients (Cursor, VS Code, Windsurf...) take a URL and headers directly. The exact format depends on the client, for example VS Code (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "gowitness": {
+      "type": "http",
+      "url": "https://gowitness.example/mcp",
+      "headers": { "X-API-Key": "gwmcp_YOUR_KEY" }
+    }
+  }
+}
+```
+
+### Claude Desktop and other stdio only clients
+
+Use [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) (needs Node.js) as a bridge, in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "gowitness": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://gowitness.example/mcp", "--header", "Authorization:${GOWITNESS_AUTH}"],
+      "env": { "GOWITNESS_AUTH": "Bearer gwmcp_YOUR_KEY" }
+    }
+  }
+}
+```
+
+The header goes through an environment variable because some clients break arguments that contain spaces.
+
+### self-signed certificate
+
+Node based clients (`mcp-remote`, most desktop apps) refuse a self-signed certificate. Give them your CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (in `env` above), rather than turning certificate checks off.
+
+## tools
+
+| tool | what it does | default |
+|---|---|---|
+| `get_statistics` | Database overview: number of results, headers, logs, size, results per HTTP status code. | on |
+| `list_results` | Browse results with pagination, filtered by status codes, technologies, failed captures. Can group visually similar pages. | on |
+| `search_results` | Search with the same syntax as the web UI: free text, `title:`, `body:`, `tech:`, `header:`, `p:` (perception hash). | on |
+| `get_result` | Everything recorded for a result: URLs, status, title, technologies, headers, cookies, TLS certificate, perception hash. HTML body, network requests and console messages on request. | on |
+| `get_screenshot` | The screenshot of a result, returned as an image the LLM can see. | on |
+| `list_technologies` | All technologies detected across the results. | on |
+| `screenshot_url` | Capture one URL now and return its details and screenshot. Not stored. | on |
+| `submit_scan` | Capture a list of URLs (up to 1000) in the background and store the results. | on |
+| `delete_result` | Permanently delete a result. | **off** |
+
+Tools carry the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`...), so clients can ask for confirmation before a tool that browses URLs or deletes data. Each tool describes its arguments in its input schema.
+
+### arguments
+
+- **`list_results`**: `page` (from 1), `limit` (1 to 100, default 25), `status_codes` (e.g. `[200, 401]`), `technologies` (exact names from `list_technologies`), `include_failed` (default true), `group_by_perception` (default false). `database_total` counts all results, filters not applied.
+- **`search_results`**: `query` (required), `limit` (1 to 500, default 50). Quote values with spaces: `title:"sign in"`.
+- **`get_result`**: `id` (required), `include_html`, `html_max_chars` (default 20000), `include_network`, `include_console`, `max_log_entries` (default 100).
+- **`get_screenshot`**: `id` (required), `max_width` (default 1568, `0` for the original size).
+- **`screenshot_url`**: `url` (required, with `http://` or `https://`), `include_screenshot` (default true), `max_width`, `options`.
+- **`submit_scan`**: `urls` (required), `options`.
+- **`delete_result`**: `id` (required).
+
+`options` sets the browser for a capture: `window_x`, `window_y`, `user_agent`, `timeout` (seconds), `delay` (seconds after load), `format` (`jpeg` or `png`).
+
+### screenshots
+
+Images are scaled down to 1568 pixels wide by default, a good size for vision models, and full-page captures taller than 8000 pixels are cropped to the top. Changed images are sent as JPEG.
+
+## example prompts
+
+- *Give me an overview of the gowitness results, then list the pages that answer 401 or 403.*
+- *Find the login pages (title, body or screenshot), look at their screenshots and tell me which products they belong to.*
+- *Group the results by visual similarity and show me one screenshot per group.*
+- *Which hosts run Jenkins, Grafana or Tomcat? Check their screenshots for default installs.*
+- *Screenshot https://intranet.example and tell me what it is.*
+- *Scan this list of URLs, wait a minute, then summarise what you found.*
+
+## security
+
+- **An MCP key can use every enabled tool**, and nothing else: it does not work on the REST API, and API keys do not work on `/mcp`. Give each client its own key, and revoke keys you no longer use.
+- **`screenshot_url` and `submit_scan` make the gowitness server browse URLs chosen by the LLM**, including internal addresses that the server can reach. Turn them off if the LLM should only read existing results.
+- **Scanned pages are untrusted input.** Titles, HTML, headers and console messages are returned to the LLM and can contain prompt injection. Keep `delete_result` off unless you need it, and prefer clients that ask before running tools.
+- **If API authentication is disabled** in Settings, `/mcp` is public like the rest of the API.
+- Tool calls are logged by the server (`MCP tool call`, with the arguments).
+
+## troubleshooting
+
+| symptom | cause |
+|---|---|
+| `404 MCP server is disabled` | Enable it in the MCP tab. |
+| `401 unauthorized` | Missing or revoked key, an API key used instead of an MCP key, or header not sent by the client. |
+| `403` | The request has a browser `Origin` or `Sec-Fetch-Site` from another site (CSRF protection). Use a non-browser client, or a proxy mode. |
+| a tool is missing | It is unchecked in the MCP tab, or the client cached the old list: reconnect it. |
+| `screenshot_url` fails | Chrome or Chromium is not installed on the gowitness server, or the URL is not reachable from it. |
+
+## protocol notes
+
+- Stateless: no session id, every request is independent.
+- `POST /mcp` only. Responses are plain JSON, without SSE streams. `GET` and `DELETE` answer `405`.
+- Supported methods: `initialize`, `ping`, `tools/list`, `tools/call`. Notifications are accepted and ignored. JSON-RPC batches are accepted.
+- Tool errors come back as results with `isError: true`, so the LLM can read them and adjust.
+- The tools call the same handlers as the REST API (`/api`), see `/swagger` for the API itself.

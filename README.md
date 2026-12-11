@@ -13,80 +13,42 @@
 <br>
 
 > [!IMPORTANT]
-> **This is a fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (based on v3.2.2) that adds authentication to the report server. Everything else works like upstream.
+> **Fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (based on v3.2.2) that adds authentication, API keys and an MCP server to the report server. Scanning works like upstream.
 
 ## what this fork adds
 
-The upstream report server has no authentication: anyone who can reach it can read the results and submit URLs to screenshot. This fork protects the web UI, the API and the screenshots. The Swagger docs (`/swagger`) stay public, with an **Authorize** button to try the API with a key.
+| | |
+|---|---|
+| **Login** | Single user, `gowitness` by default (`GOWITNESS_USER`). A random password is printed once in the logs on first start. |
+| **Settings tab** | Change the password, manage **API keys** (`gw_...`), turn API authentication off. |
+| **MCP tab** | MCP server on `/mcp` so that LLM clients (Claude, Cursor, VS Code...) can search results, see screenshots and capture URLs. Disabled by default, each of the 9 tools can be turned on or off, separate **MCP keys** (`gwmcp_...`). See **[MCP.md](MCP.md)**. |
+| **Access** | The UI needs a login, `/api` and `/screenshots` an API key, `/mcp` an MCP key, sent as `X-API-Key` or `Authorization: Bearer`. `/swagger` stays public. |
+| **Hardening** | CSRF protection, `Secure` / `HttpOnly` / `SameSite=Strict` cookie, no `Access-Control-Allow-Origin: *`, keys cannot change settings. |
+| **Storage** | In the gowitness database: bcrypt password hash, SHA-256 of the keys, settings. |
 
-- **Single user login** (`/login`). The user is `gowitness` by default (`GOWITNESS_USER` to change it).
-- **Random password on first start**, printed once in the logs. No default password.
-- **Settings tab** (`/settings`), only reachable with a login session:
-  - **Account**: change the password. Changing it signs out the other sessions.
-  - **API keys**: create keys to call the API with the `X-API-Key` header. Keys are shown once and can be revoked.
-  - **API authentication**: enabled by default. When disabled, `/api` and `/screenshots` are public, the web interface still requires a login.
-- **Storage in the gowitness database**: bcrypt password hash in `auth_users`, SHA-256 of the API keys in `auth_api_keys`, settings in `auth_settings`.
-- **Hardening**: CSRF protection, `Secure` / `HttpOnly` / `SameSite=Strict` session cookie, the `Access-Control-Allow-Origin: *` header is removed, API keys cannot change settings.
+### quick start
 
-### build
-
-`go install github.com/sensepost/gowitness@latest` installs upstream, without these changes. Build this repository instead (Go 1.26+, Chrome or Chromium needed for scans):
+`go install github.com/sensepost/gowitness@latest` installs upstream, without these changes. Build this repository (Go 1.26+, Chrome or Chromium for scans):
 
 ```text
-git clone <this repository> && cd gowitness
+git clone https://github.com/HiitCat/gowitness.git && cd gowitness
 go build -o gowitness .
+./gowitness report server
 ```
 
-The web UI is already built in `web/ui/dist`. After a change in `web/ui/src`, run `npm ci && npm run build` in `web/ui` before `go build`.
-
-### first start
-
-```text
-gowitness report server
-```
-
-Look for `generated a password, it is shown only once` in the output, sign in, then change the password in **Settings**. The password is stored in the database: delete the database and a new one is generated.
-
-Lost password (SQLite):
-
-```text
-sqlite3 gowitness.sqlite3 "delete from auth_users"
-```
-
-Then restart the server to get a new password in the logs. API keys are kept.
-
-### password from the environment
-
-To manage the password outside the UI (secrets manager, config management), set a bcrypt hash. It takes precedence over the database, and the Settings page then refuses to change it:
-
-```text
-export GOWITNESS_USER=gowitness
-export GOWITNESS_PASSWORD_HASH='$2y$12$...'   # htpasswd -nBC 12 "" | tr -d ':\n'
-```
-
-### API
+Sign in with the password from `generated a password, it is shown only once` in the output, then change it in **Settings**. Serve it over HTTPS (reverse proxy): the session cookie is `Secure`, so login only works over HTTPS or on `localhost`.
 
 ```text
 curl -H "X-API-Key: gw_..." https://gowitness.example/api/statistics
-curl -H "X-API-Key: gw_..." -H "Content-Type: application/json" \
-  -d '{"urls":["https://example.com"]}' https://gowitness.example/api/submit
 ```
 
-A key gives full access to the API, deletion included. If API authentication is disabled in Settings, the header is not needed.
+### configuration and recovery
 
-To turn API authentication back on without the UI (SQLite):
-
-```text
-sqlite3 gowitness.sqlite3 "update auth_settings set api_auth = 1"
-```
-
-Then restart the server.
-
-### deployment notes
-
-- Serve it over **HTTPS** (reverse proxy with TLS). The session cookie is `Secure`, so login only works over HTTPS or on `localhost`.
-- Sessions are kept in memory: restarting the server signs everyone out.
-- Failed logins are slowed down (one attempt at a time, one second delay), but there is no lockout. Do not expose it to the internet.
+- **Password from the environment**: `GOWITNESS_PASSWORD_HASH` (bcrypt, e.g. `htpasswd -nBC 12 "" | tr -d ':\n'`) takes precedence over the database, and the UI then refuses to change it.
+- **Lost password**: `sqlite3 gowitness.sqlite3 "delete from auth_users"`, then restart to get a new one in the logs. Keys are kept.
+- **API authentication left off**: `sqlite3 gowitness.sqlite3 "update auth_settings set api_auth = 1"`, then restart.
+- **UI changes**: the UI is prebuilt in `web/ui/dist`. After a change in `web/ui/src`, run `npm ci && npm run build` in `web/ui` before `go build`.
+- **Limits**: sessions live in memory (a restart signs everyone out), and failed logins are slowed down but never locked out. Do not expose it to the internet.
 
 ## introduction
 

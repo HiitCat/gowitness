@@ -1,0 +1,750 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/jpeg"
+	_ "image/png" // decode PNG screenshots
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/nfnt/resize"
+	"github.com/sensepost/gowitness/pkg/models"
+)
+
+// limits that keep tool results usable by an LLM
+const (
+	defaultImageWidth = 1568 // a good size for vision models
+	maxImageHeight    = 8000 // most vision APIs refuse larger images
+	maxImageBytes     = 4 << 20
+	maxListLimit      = 100
+	maxSearchLimit    = 500
+	maxLogEntries     = 500
+	maxScanURLs       = 1000
+)
+
+type mcpContent struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+type mcpResult struct {
+	Content []mcpContent `json:"content"`
+	IsError bool         `json:"isError,omitempty"`
+}
+
+func textResult(text string) *mcpResult {
+	return &mcpResult{Content: []mcpContent{{Type: "text", Text: text}}}
+}
+
+func jsonResult(v any) (*mcpResult, error) {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return textResult(string(data)), nil
+}
+
+func errorResult(err error) *mcpResult {
+	r := textResult("Error: " + err.Error())
+	r.IsError = true
+	return r
+}
+
+// mcpTool is a tool offered to MCP clients
+type mcpTool struct {
+	Name        string
+	Title       string
+	Description string // for the LLM
+	Summary     string // for the settings page
+	Input       map[string]any
+
+	ReadOnly    bool // does not change the database
+	Destructive bool // deletes data
+	Idempotent  bool
+	OpenWorld   bool // makes the server browse the web
+	DefaultOn   bool
+
+	Run func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error)
+}
+
+func (t mcpTool) definition() map[string]any {
+	return map[string]any{
+		"name":        t.Name,
+		"title":       t.Title,
+		"description": t.Description,
+		"inputSchema": t.Input,
+		"annotations": map[string]any{
+			"title":           t.Title,
+			"readOnlyHint":    t.ReadOnly,
+			"destructiveHint": t.Destructive,
+			"idempotentHint":  t.Idempotent,
+			"openWorldHint":   t.OpenWorld,
+		},
+	}
+}
+
+// ---- JSON schema helpers
+
+type props = map[string]any
+
+func object(p props, required ...string) map[string]any {
+	s := map[string]any{"type": "object", "properties": p}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func str(description string) map[string]any {
+	return map[string]any{"type": "string", "description": description}
+}
+
+func integer(description string, min, max, def int) map[string]any {
+	s := map[string]any{"type": "integer", "description": description, "minimum": min}
+	if max > 0 {
+		s["maximum"] = max
+	}
+	if def != 0 {
+		s["default"] = def
+	}
+	return s
+}
+
+func boolean(description string, def bool) map[string]any {
+	return map[string]any{"type": "boolean", "description": description, "default": def}
+}
+
+func array(description string, items map[string]any) map[string]any {
+	return map[string]any{"type": "array", "description": description, "items": items}
+}
+
+// browser options, same fields as the /api/submit endpoints
+var browserOptions = map[string]any{
+	"type":        "object",
+	"description": "Optional browser settings.",
+	"properties": props{
+		"window_x":   integer("Browser window width in pixels.", 1, 0, 1920),
+		"window_y":   integer("Browser window height in pixels.", 1, 0, 1080),
+		"user_agent": str("User-Agent header to send."),
+		"timeout":    integer("Seconds to wait for the page to load.", 1, 0, 60),
+		"delay":      integer("Seconds to wait after the page loaded, before the screenshot.", 1, 0, 3),
+		"format":     map[string]any{"type": "string", "enum": []string{"jpeg", "png"}, "description": "Screenshot format."},
+	},
+}
+
+type browserOpts struct {
+	X         int    `json:"window_x,omitempty"`
+	Y         int    `json:"window_y,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
+	Timeout   int    `json:"timeout,omitempty"`
+	Delay     int    `json:"delay,omitempty"`
+	Format    string `json:"format,omitempty"`
+}
+
+func decode(args json.RawMessage, v any) error {
+	if err := json.Unmarshal(args, v); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
+func clamp(v, def, max int) int {
+	switch {
+	case v <= 0:
+		return def
+	case v > max:
+		return max
+	}
+	return v
+}
+
+func checkURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("invalid URL %q: use a full http:// or https:// URL", raw)
+	}
+	return nil
+}
+
+// ---- result formatting
+
+type resultView struct {
+	ID                    uint          `json:"id,omitempty"`
+	URL                   string        `json:"url"`
+	FinalURL              string        `json:"final_url,omitempty"`
+	ProbedAt              string        `json:"probed_at"`
+	ResponseCode          int           `json:"response_code"`
+	ResponseReason        string        `json:"response_reason,omitempty"`
+	Protocol              string        `json:"protocol,omitempty"`
+	ContentLength         int64         `json:"content_length"`
+	Title                 string        `json:"title"`
+	Failed                bool          `json:"failed"`
+	FailedReason          string        `json:"failed_reason,omitempty"`
+	IsPDF                 bool          `json:"is_pdf,omitempty"`
+	PerceptionHash        string        `json:"perception_hash,omitempty"`
+	PerceptionHashGroupID uint          `json:"perception_hash_group_id,omitempty"`
+	Technologies          []string      `json:"technologies"`
+	Headers               []string      `json:"headers"`
+	Cookies               []cookieView  `json:"cookies"`
+	TLS                   *tlsView      `json:"tls,omitempty"`
+	Network               []networkView `json:"network,omitempty"`
+	NetworkTotal          int           `json:"network_total,omitempty"`
+	Console               []consoleView `json:"console,omitempty"`
+	ConsoleTotal          int           `json:"console_total,omitempty"`
+	HTML                  *string       `json:"html,omitempty"`
+	HTMLTruncated         bool          `json:"html_truncated,omitempty"`
+}
+
+type cookieView struct {
+	Name     string `json:"name"`
+	Value    string `json:"value"`
+	Domain   string `json:"domain"`
+	Path     string `json:"path"`
+	HTTPOnly bool   `json:"http_only"`
+	Secure   bool   `json:"secure"`
+	Session  bool   `json:"session"`
+}
+
+type tlsView struct {
+	Protocol    string   `json:"protocol"`
+	Cipher      string   `json:"cipher"`
+	SubjectName string   `json:"subject_name"`
+	Issuer      string   `json:"issuer"`
+	SanList     []string `json:"san_list"`
+	ValidFrom   string   `json:"valid_from"`
+	ValidTo     string   `json:"valid_to"`
+}
+
+type networkView struct {
+	StatusCode int64  `json:"status_code"`
+	URL        string `json:"url"`
+	RemoteIP   string `json:"remote_ip,omitempty"`
+	MIMEType   string `json:"mime_type,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type consoleView struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+type viewOptions struct {
+	HTML        bool
+	HTMLMax     int
+	Network     bool
+	Console     bool
+	MaxLogItems int
+}
+
+func view(r *models.Result, o viewOptions) resultView {
+	v := resultView{
+		ID: r.ID, URL: r.URL, FinalURL: r.FinalURL, ProbedAt: r.ProbedAt.Format("2006-01-02T15:04:05Z07:00"),
+		ResponseCode: r.ResponseCode, ResponseReason: r.ResponseReason, Protocol: r.Protocol,
+		ContentLength: r.ContentLength, Title: r.Title, Failed: r.Failed, FailedReason: r.FailedReason,
+		IsPDF: r.IsPDF, PerceptionHash: r.PerceptionHash, PerceptionHashGroupID: r.PerceptionHashGroupId,
+		Technologies: []string{}, Headers: []string{}, Cookies: []cookieView{},
+	}
+	for _, t := range r.Technologies {
+		v.Technologies = append(v.Technologies, t.Value)
+	}
+	for _, h := range r.Headers {
+		v.Headers = append(v.Headers, h.Key+": "+h.Value)
+	}
+	for _, c := range r.Cookies {
+		v.Cookies = append(v.Cookies, cookieView{c.Name, c.Value, c.Domain, c.Path, c.HTTPOnly, c.Secure, c.Session})
+	}
+	if r.TLS.Protocol != "" {
+		t := &tlsView{
+			Protocol: r.TLS.Protocol, Cipher: r.TLS.Cipher, SubjectName: r.TLS.SubjectName, Issuer: r.TLS.Issuer,
+			SanList: []string{}, ValidFrom: r.TLS.ValidFrom.Format("2006-01-02"), ValidTo: r.TLS.ValidTo.Format("2006-01-02"),
+		}
+		for _, s := range r.TLS.SanList {
+			t.SanList = append(t.SanList, s.Value)
+		}
+		v.TLS = t
+	}
+	if o.Network {
+		v.NetworkTotal = len(r.Network)
+		for i, n := range r.Network {
+			if i == o.MaxLogItems {
+				break
+			}
+			v.Network = append(v.Network, networkView{n.StatusCode, n.URL, n.RemoteIP, n.MIMEType, n.Error})
+		}
+	}
+	if o.Console {
+		v.ConsoleTotal = len(r.Console)
+		for i, c := range r.Console {
+			if i == o.MaxLogItems {
+				break
+			}
+			v.Console = append(v.Console, consoleView{c.Type, c.Value})
+		}
+	}
+	if o.HTML {
+		html := r.HTML
+		if len(html) > o.HTMLMax {
+			cut := o.HTMLMax
+			for cut > 0 && !utf8.RuneStart(html[cut]) {
+				cut--
+			}
+			html, v.HTMLTruncated = html[:cut], true
+		}
+		v.HTML = &html
+	}
+	return v
+}
+
+// ---- screenshots
+
+// imageContent prepares a screenshot for a vision model: width capped,
+// very tall pages cropped, re-encoded as JPEG when changed.
+func imageContent(raw []byte, maxWidth int) (mcpContent, string, error) {
+	img, format, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return mcpContent{}, "", fmt.Errorf("could not decode the screenshot: %w", err)
+	}
+	b := img.Bounds()
+	note := fmt.Sprintf("%dx%d", b.Dx(), b.Dy())
+
+	changed := false
+	if maxWidth > 0 && b.Dx() > maxWidth {
+		img = resize.Resize(uint(maxWidth), 0, img, resize.Lanczos3)
+		changed = true
+	}
+	if b = img.Bounds(); b.Dy() > maxImageHeight {
+		crop := image.NewRGBA(image.Rect(0, 0, b.Dx(), maxImageHeight))
+		draw.Draw(crop, crop.Bounds(), img, b.Min, draw.Src)
+		img, changed = crop, true
+		note += ", cropped to the top"
+	}
+	if !changed && len(raw) <= maxImageBytes && (format == "png" || format == "jpeg") {
+		return mcpContent{Type: "image", Data: base64.StdEncoding.EncodeToString(raw), MimeType: "image/" + format}, note, nil
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		return mcpContent{}, "", err
+	}
+	b = img.Bounds()
+	note += fmt.Sprintf(", sent as %dx%d", b.Dx(), b.Dy())
+	return mcpContent{Type: "image", Data: base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/jpeg"}, note, nil
+}
+
+func (m *MCP) detail(ctx context.Context, id int) (*models.Result, error) {
+	data, err := m.callAPI(ctx, http.MethodGet, "/results/detail/"+strconv.Itoa(id), nil)
+	if err != nil {
+		return nil, fmt.Errorf("result %d: %w", id, err)
+	}
+	var r models.Result
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (m *MCP) screenshotBytes(r *models.Result) ([]byte, error) {
+	if r.IsPDF {
+		return nil, errors.New("this result was saved as a PDF, not an image")
+	}
+	if r.Screenshot != "" { // stored in the database (--write-screenshot)
+		return base64.StdEncoding.DecodeString(r.Screenshot)
+	}
+	if r.Filename == "" {
+		return nil, errors.New("this result has no screenshot")
+	}
+	data, err := os.ReadFile(filepath.Join(m.screenshotPath, filepath.Base(r.Filename)))
+	if err != nil {
+		return nil, fmt.Errorf("screenshot file not found: %s", filepath.Base(r.Filename))
+	}
+	return data, nil
+}
+
+// ---- tools
+
+var mcpTools = []mcpTool{
+	{
+		Name:  "get_statistics",
+		Title: "Get statistics",
+		Description: "Get an overview of the gowitness database: number of results, headers, network and console logs, " +
+			"database size in bytes, and the number of results per HTTP status code.",
+		Summary:  "Database overview: counts and results per HTTP status code.",
+		Input:    object(props{}),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, _ json.RawMessage) (*mcpResult, error) {
+			data, err := m.callAPI(ctx, http.MethodGet, "/statistics", nil)
+			if err != nil {
+				return nil, err
+			}
+			var v any
+			json.Unmarshal(data, &v)
+			return jsonResult(v)
+		},
+	},
+	{
+		Name:  "list_results",
+		Title: "List results",
+		Description: "List screenshot results, in database order. " +
+			"Each result has an id, URL, HTTP status code, page title, technologies and whether the capture failed. " +
+			"Filter by status codes or technologies (exact names, see list_technologies). " +
+			"Use page and limit to go through large databases, and get_result or get_screenshot with an id for more.",
+		Summary: "Browse results with filters (status codes, technologies) and pagination.",
+		Input: object(props{
+			"page":                integer("Page number, starting at 1.", 1, 0, 1),
+			"limit":               integer("Results per page.", 1, maxListLimit, 25),
+			"status_codes":        array("Only results with one of these HTTP status codes, e.g. [200, 401].", map[string]any{"type": "integer"}),
+			"technologies":        array("Only results using one of these technologies, exact names from list_technologies.", map[string]any{"type": "string"}),
+			"include_failed":      boolean("Include results where the capture failed.", true),
+			"group_by_perception": boolean("Order by perception hash group, so that visually similar pages are next to each other.", false),
+		}),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			var a struct {
+				Page          int      `json:"page"`
+				Limit         int      `json:"limit"`
+				StatusCodes   []int    `json:"status_codes"`
+				Technologies  []string `json:"technologies"`
+				IncludeFailed *bool    `json:"include_failed"`
+				Perception    bool     `json:"group_by_perception"`
+			}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			q := url.Values{}
+			q.Set("page", strconv.Itoa(clamp(a.Page, 1, 1<<30)))
+			q.Set("limit", strconv.Itoa(clamp(a.Limit, 25, maxListLimit)))
+			if len(a.StatusCodes) > 0 {
+				codes := make([]string, len(a.StatusCodes))
+				for i, c := range a.StatusCodes {
+					codes[i] = strconv.Itoa(c)
+				}
+				q.Set("status", strings.Join(codes, ","))
+			}
+			if len(a.Technologies) > 0 {
+				q.Set("technologies", strings.Join(a.Technologies, ","))
+			}
+			if a.IncludeFailed != nil {
+				q.Set("failed", strconv.FormatBool(*a.IncludeFailed))
+			}
+			q.Set("perception", strconv.FormatBool(a.Perception))
+
+			data, err := m.callAPI(ctx, http.MethodGet, "/results/gallery?"+q.Encode(), nil)
+			if err != nil {
+				return nil, err
+			}
+			var g struct {
+				Results    []map[string]any `json:"results"`
+				Page       int              `json:"page"`
+				Limit      int              `json:"limit"`
+				TotalCount int64            `json:"total_count"`
+			}
+			if err := json.Unmarshal(data, &g); err != nil {
+				return nil, err
+			}
+			for _, r := range g.Results {
+				delete(r, "screenshot") // base64 image, use get_screenshot
+			}
+			if g.Results == nil {
+				g.Results = []map[string]any{}
+			}
+			return jsonResult(map[string]any{
+				"page": g.Page, "limit": g.Limit, "returned": len(g.Results),
+				"database_total": g.TotalCount, // all results, filters not applied
+				"results":        g.Results,
+			})
+		},
+	},
+	{
+		Name:  "search_results",
+		Title: "Search results",
+		Description: "Search results. Free text matches the URL, final URL and page title. Operators narrow the search:\n" +
+			"- title:<text> page title\n" +
+			"- body:<text> HTML body\n" +
+			"- tech:<text> detected technology\n" +
+			"- header:<text> HTTP response header value\n" +
+			"- p:<hash> perception hash (finds visually similar pages, the hash comes from get_result)\n" +
+			"Quote values with spaces: title:\"login page\". Several operators return the union of their matches. " +
+			"Matching is a substring match. Each match lists the fields that matched.",
+		Summary: "Search by text, title, body, technology, header or perception hash.",
+		Input: object(props{
+			"query": str("Search query, e.g. `tech:jenkins` or `title:\"sign in\" header:nginx` or `admin`."),
+			"limit": integer("Maximum results to return.", 1, maxSearchLimit, 50),
+		}, "query"),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			var a struct {
+				Query string `json:"query"`
+				Limit int    `json:"limit"`
+			}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Query) == "" {
+				return nil, errors.New("query is required")
+			}
+			data, err := m.callAPI(ctx, http.MethodPost, "/search", map[string]string{"query": a.Query})
+			if err != nil {
+				return nil, err
+			}
+			var found []map[string]any
+			if err := json.Unmarshal(data, &found); err != nil {
+				return nil, err
+			}
+			total := len(found)
+			found = found[:min(total, clamp(a.Limit, 50, maxSearchLimit))]
+			for _, r := range found {
+				delete(r, "screenshot")
+			}
+			if found == nil {
+				found = []map[string]any{}
+			}
+			return jsonResult(map[string]any{"total_matches": total, "returned": len(found), "results": found})
+		},
+	},
+	{
+		Name:  "get_result",
+		Title: "Get result details",
+		Description: "Get everything gowitness recorded for one result: URLs, status, title, technologies, response headers, " +
+			"cookies, TLS certificate, perception hash. Network requests, console messages and the HTML body are large, " +
+			"so they are only included on request.",
+		Summary: "Full details of a result: headers, cookies, TLS, technologies, optional HTML and logs.",
+		Input: object(props{
+			"id":              integer("Result id, from list_results or search_results.", 1, 0, 0),
+			"include_html":    boolean("Include the HTML body.", false),
+			"html_max_chars":  integer("Truncate the HTML body to this many bytes.", 1, 200000, 20000),
+			"include_network": boolean("Include the network requests made by the page.", false),
+			"include_console": boolean("Include the browser console messages.", false),
+			"max_log_entries": integer("Maximum network and console entries.", 1, maxLogEntries, 100),
+		}, "id"),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			var a struct {
+				ID       int  `json:"id"`
+				HTML     bool `json:"include_html"`
+				HTMLMax  int  `json:"html_max_chars"`
+				Network  bool `json:"include_network"`
+				Console  bool `json:"include_console"`
+				MaxItems int  `json:"max_log_entries"`
+			}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			if a.ID <= 0 {
+				return nil, errors.New("id is required")
+			}
+			r, err := m.detail(ctx, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			return jsonResult(view(r, viewOptions{
+				HTML: a.HTML, HTMLMax: clamp(a.HTMLMax, 20000, 200000),
+				Network: a.Network, Console: a.Console, MaxLogItems: clamp(a.MaxItems, 100, maxLogEntries),
+			}))
+		},
+	},
+	{
+		Name:  "get_screenshot",
+		Title: "Get screenshot",
+		Description: "Get the screenshot of a result as an image, to see what the page looks like " +
+			"(login form, default install page, error page, admin panel...). " +
+			"Wide images are scaled down to max_width, very tall full-page captures are cropped to the top.",
+		Summary: "The screenshot of a result, as an image the LLM can see.",
+		Input: object(props{
+			"id":        integer("Result id, from list_results or search_results.", 1, 0, 0),
+			"max_width": integer("Scale the image down to this width in pixels. 0 keeps the original size.", 0, 8000, defaultImageWidth),
+		}, "id"),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			a := struct {
+				ID       int `json:"id"`
+				MaxWidth int `json:"max_width"`
+			}{MaxWidth: defaultImageWidth}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			if a.ID <= 0 {
+				return nil, errors.New("id is required")
+			}
+			r, err := m.detail(ctx, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := m.screenshotBytes(r)
+			if err != nil {
+				return nil, err
+			}
+			img, note, err := imageContent(raw, a.MaxWidth)
+			if err != nil {
+				return nil, err
+			}
+			caption := fmt.Sprintf("Screenshot of %s (result %d, HTTP %d, %q, %s)", r.URL, r.ID, r.ResponseCode, r.Title, note)
+			return &mcpResult{Content: []mcpContent{{Type: "text", Text: caption}, img}}, nil
+		},
+	},
+	{
+		Name:  "list_technologies",
+		Title: "List technologies",
+		Description: "List every technology detected across all results (web servers, frameworks, CMS, libraries...). " +
+			"Use the exact names with list_results, or with tech: in search_results.",
+		Summary:  "All technologies detected in the results.",
+		Input:    object(props{}),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, _ json.RawMessage) (*mcpResult, error) {
+			data, err := m.callAPI(ctx, http.MethodGet, "/results/technology", nil)
+			if err != nil {
+				return nil, err
+			}
+			var v any
+			json.Unmarshal(data, &v)
+			return jsonResult(v)
+		},
+	},
+	{
+		Name:  "screenshot_url",
+		Title: "Screenshot a URL",
+		Description: "Open one URL now in headless Chrome on the gowitness server and return the page details and its screenshot. " +
+			"The result is NOT stored in the database (use submit_scan for that). " +
+			"The request comes from the gowitness server, so it reaches what that server can reach. " +
+			"Takes up to the timeout (60 seconds by default).",
+		Summary: "Capture one URL now and see it (not stored). The server browses the URL.",
+		Input: object(props{
+			"url":                str("Full URL, with http:// or https://."),
+			"include_screenshot": boolean("Return the screenshot as an image.", true),
+			"max_width":          integer("Scale the image down to this width in pixels. 0 keeps the original size.", 0, 8000, defaultImageWidth),
+			"options":            browserOptions,
+		}, "url"),
+		OpenWorld: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			a := struct {
+				URL        string       `json:"url"`
+				Screenshot *bool        `json:"include_screenshot"`
+				MaxWidth   int          `json:"max_width"`
+				Options    *browserOpts `json:"options"`
+			}{MaxWidth: defaultImageWidth}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			if err := checkURL(a.URL); err != nil {
+				return nil, err
+			}
+			data, err := m.callAPI(ctx, http.MethodPost, "/submit/single", map[string]any{"url": a.URL, "options": a.Options})
+			if err != nil {
+				return nil, err
+			}
+			var r models.Result
+			if err := json.Unmarshal(data, &r); err != nil {
+				return nil, err
+			}
+			summary, err := json.MarshalIndent(view(&r, viewOptions{}), "", "  ")
+			if err != nil {
+				return nil, err
+			}
+			result := textResult(string(summary))
+			if r.Failed {
+				result.IsError = true
+				return result, nil
+			}
+			if (a.Screenshot == nil || *a.Screenshot) && r.Screenshot != "" {
+				raw, err := base64.StdEncoding.DecodeString(r.Screenshot)
+				if err != nil {
+					return nil, err
+				}
+				img, _, err := imageContent(raw, a.MaxWidth)
+				if err != nil {
+					return nil, err
+				}
+				result.Content = append(result.Content, img)
+			}
+			return result, nil
+		},
+	},
+	{
+		Name:  "submit_scan",
+		Title: "Scan URLs",
+		Description: "Screenshot a list of URLs in the background and store the results in the database. " +
+			"Returns immediately: results appear in list_results and search_results as each capture completes " +
+			"(roughly a few seconds per URL). The requests come from the gowitness server. " +
+			"URLs must be full http:// or https:// URLs; to scan both, submit both.",
+		Summary: "Capture many URLs in the background and store them. The server browses the URLs.",
+		Input: object(props{
+			"urls":    array("Full URLs, with http:// or https://.", map[string]any{"type": "string"}),
+			"options": browserOptions,
+		}, "urls"),
+		OpenWorld: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			var a struct {
+				URLs    []string     `json:"urls"`
+				Options *browserOpts `json:"options"`
+			}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			switch {
+			case len(a.URLs) == 0:
+				return nil, errors.New("urls is required")
+			case len(a.URLs) > maxScanURLs:
+				return nil, fmt.Errorf("at most %d URLs per call", maxScanURLs)
+			}
+			var invalid []string
+			for _, u := range a.URLs {
+				if checkURL(u) != nil {
+					invalid = append(invalid, u)
+				}
+			}
+			if len(invalid) > 0 {
+				return nil, fmt.Errorf("invalid URLs, use full http:// or https:// URLs: %s", strings.Join(invalid, ", "))
+			}
+			if _, err := m.callAPI(ctx, http.MethodPost, "/submit", map[string]any{"urls": a.URLs, "options": a.Options}); err != nil {
+				return nil, err
+			}
+			return textResult(fmt.Sprintf("Scan started for %d URL(s). Results are stored as each capture completes: "+
+				"check list_results or search_results in a moment.", len(a.URLs))), nil
+		},
+	},
+	{
+		Name:        "delete_result",
+		Title:       "Delete a result",
+		Description: "Permanently delete one result and everything recorded with it (headers, logs, cookies...). Cannot be undone.",
+		Summary:     "Permanently delete a result.",
+		Input: object(props{
+			"id": integer("Result id to delete.", 1, 0, 0),
+		}, "id"),
+		Destructive: true, Idempotent: true, DefaultOn: false,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			var a struct {
+				ID int `json:"id"`
+			}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			if a.ID <= 0 {
+				return nil, errors.New("id is required")
+			}
+			var found int64
+			if err := m.db.Model(&models.Result{}).Where("id = ?", a.ID).Count(&found).Error; err != nil {
+				return nil, err
+			}
+			if found == 0 {
+				return nil, fmt.Errorf("result %d not found", a.ID)
+			}
+			if _, err := m.callAPI(ctx, http.MethodPost, "/results/delete", map[string]int{"id": a.ID}); err != nil {
+				return nil, err
+			}
+			return textResult(fmt.Sprintf("Result %d deleted.", a.ID)), nil
+		},
+	},
+}

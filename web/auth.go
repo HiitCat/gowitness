@@ -44,11 +44,20 @@ type authUser struct {
 	PasswordHash string
 }
 
-// apiKey stores the SHA-256 of an API key, never the key itself
+// key scopes: an API key only works on the REST API, an MCP key only on /mcp
+const (
+	scopeAPI = "api"
+	scopeMCP = "mcp"
+)
+
+var keyPrefix = map[string]string{scopeAPI: "gw_", scopeMCP: "gwmcp_"}
+
+// apiKey stores the SHA-256 of a key, never the key itself
 type apiKey struct {
 	ID        uint `gorm:"primaryKey"`
 	Name      string
 	Hash      string `gorm:"uniqueIndex;size:64"`
+	Scope     string `gorm:"size:8;default:api;index"` // keys created before scopes are API keys
 	CreatedAt time.Time
 }
 
@@ -63,9 +72,23 @@ type authSettings struct {
 var (
 	// publicPaths never need authentication
 	publicPaths = []string{"/login", "/favico.ico", "/swagger"}
+	// restPaths accept API keys, /mcp accepts MCP keys
+	restPaths = []string{"/api", "/screenshots"}
+	mcpPaths  = []string{"/mcp"}
 	// apiPaths are public when API authentication is turned off
-	apiPaths = []string{"/api", "/screenshots"}
+	apiPaths = append(append([]string{}, restPaths...), mcpPaths...)
 )
+
+// keyScope is the scope of the keys accepted on p, "" when keys are not accepted
+func keyScope(p string) string {
+	switch {
+	case under(p, restPaths):
+		return scopeAPI
+	case under(p, mcpPaths):
+		return scopeMCP
+	}
+	return ""
+}
 
 // under reports whether p is one of the prefixes or below one of them
 func under(p string, prefixes []string) bool {
@@ -171,13 +194,45 @@ func hashKey(k string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (a *Auth) validKey(k string) bool {
-	if k == "" {
+// apiKeyFrom reads the key from X-API-Key or Authorization: Bearer
+func apiKeyFrom(r *http.Request) string {
+	if k := r.Header.Get("X-API-Key"); k != "" {
+		return k
+	}
+	if k, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		return strings.TrimSpace(k)
+	}
+	return ""
+}
+
+func (a *Auth) validKey(k, scope string) bool {
+	if k == "" || scope == "" {
 		return false
 	}
 	var found int64
-	err := a.db.Model(&apiKey{}).Where("hash = ?", hashKey(k)).Count(&found).Error
+	err := a.db.Model(&apiKey{}).Where("hash = ? AND scope = ?", hashKey(k), scope).Count(&found).Error
 	return err == nil && found == 1
+}
+
+func (a *Auth) listKeys(scope string) ([]apiKey, error) {
+	var keys []apiKey
+	err := a.db.Where("scope = ?", scope).Order("id").Find(&keys).Error
+	return keys, err
+}
+
+// createKey returns the new key; only its hash is stored
+func (a *Auth) createKey(scope, name string) (string, error) {
+	key := keyPrefix[scope] + randomHex(32)
+	err := a.db.Create(&apiKey{Name: name, Hash: hashKey(key), Scope: scope}).Error
+	return key, err
+}
+
+func (a *Auth) revokeKey(scope, rawID string) error {
+	id, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil {
+		return errors.New("invalid id")
+	}
+	return a.db.Where("scope = ?", scope).Delete(&apiKey{}, id).Error
 }
 
 func (a *Auth) validSession(r *http.Request) bool {
@@ -197,10 +252,10 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		switch {
 		case under(p, publicPaths):
 			next.ServeHTTP(w, r)
-		case a.validKey(r.Header.Get("X-API-Key")):
-			next.ServeHTTP(w, r)
 		case a.validSession(r):
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), viaSession, true)))
+		case a.validKey(apiKeyFrom(r), keyScope(p)):
+			next.ServeHTTP(w, r)
 		case !a.apiAuth.Load() && under(p, apiPaths):
 			next.ServeHTTP(w, r)
 		case under(p, apiPaths):
@@ -211,7 +266,7 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// RequireSession blocks API keys and anonymous API access: only a signed in user changes settings
+// RequireSession makes sure that only a signed in user changes settings, never a key
 func (a *Auth) RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ok, _ := r.Context().Value(viaSession).(bool); !ok {
@@ -283,20 +338,28 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
+// keysBlock is the data of the "keys" template, shared by the API and MCP keys
+type keysBlock struct {
+	Keys   []apiKey
+	NewKey string
+	Action string // create URL, revoke is Action + "/revoke"
+}
+
 // settingsPage is the data of the settings page
 type settingsPage struct {
 	User       string
 	EnvManaged bool
 	APIAuth    bool
-	Keys       []apiKey
-	NewKey     string
+	Keys       keysBlock
 	Message    string // password form feedback
 	Error      string
 }
 
 func (a *Auth) renderSettings(w http.ResponseWriter, status int, page settingsPage) {
 	page.User, page.EnvManaged, page.APIAuth = a.user, a.envManaged, a.apiAuth.Load()
-	if err := a.db.Order("id").Find(&page.Keys).Error; err != nil {
+	var err error
+	page.Keys.Action = "/settings/keys"
+	if page.Keys.Keys, err = a.listKeys(scopeAPI); err != nil {
 		log.Error("could not read keys", "err", err)
 		http.Error(w, "could not read keys", http.StatusInternalServerError)
 		return
@@ -349,29 +412,24 @@ func (a *Auth) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// CreateKey generates a key; only its hash is stored
+// CreateKey creates an API key
 func (a *Auth) CreateKey(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	key := "gw_" + randomHex(32)
-	if err := a.db.Create(&apiKey{Name: r.PostFormValue("name"), Hash: hashKey(key)}).Error; err != nil {
+	key, err := a.createKey(scopeAPI, r.PostFormValue("name"))
+	if err != nil {
 		log.Error("could not save key", "err", err)
 		http.Error(w, "could not save key", http.StatusInternalServerError)
 		return
 	}
-	a.renderSettings(w, http.StatusOK, settingsPage{NewKey: key})
+	a.renderSettings(w, http.StatusOK, settingsPage{Keys: keysBlock{NewKey: key}})
 }
 
-// RevokeKey deletes a key
+// RevokeKey deletes an API key
 func (a *Auth) RevokeKey(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	id, err := strconv.ParseUint(r.PostFormValue("id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	if err := a.db.Delete(&apiKey{}, id).Error; err != nil {
+	if err := a.revokeKey(scopeAPI, r.PostFormValue("id")); err != nil {
 		log.Error("could not revoke key", "err", err)
-		http.Error(w, "could not revoke key", http.StatusInternalServerError)
+		http.Error(w, "could not revoke key", http.StatusBadRequest)
 		return
 	}
 	http.Redirect(w, r, "/settings#keys", http.StatusSeeOther)
