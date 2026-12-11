@@ -23,7 +23,7 @@
 | **Settings tab** | Change the password, manage **API keys** (`gw_...`), turn API authentication off. |
 | **MCP tab** | MCP server on `/mcp` so that LLM clients (Claude, Cursor, VS Code...) can search results, see screenshots and capture URLs. Disabled by default, each of the 9 tools can be turned on or off, separate **MCP keys** (`gwmcp_...`). See **[MCP.md](MCP.md)**. |
 | **Access** | The UI needs a login, `/api` and `/screenshots` an API key, `/mcp` an MCP key, sent as `X-API-Key` or `Authorization: Bearer`. `/swagger` stays public. |
-| **Hardening** | CSRF protection, `Secure` / `HttpOnly` / `SameSite=Strict` cookie, no `Access-Control-Allow-Origin: *`, keys cannot change settings. |
+| **Hardening** | CSRF protection, `HttpOnly` / `SameSite=Strict` cookie (`Secure` over HTTPS), no `Access-Control-Allow-Origin: *`, keys cannot change settings. |
 | **Storage** | In the gowitness database: bcrypt password hash, SHA-256 of the keys, settings. |
 
 ### quick start
@@ -36,7 +36,9 @@ go build -o gowitness .
 ./gowitness report server
 ```
 
-Sign in with the password from `generated a password, it is shown only once` in the output, then change it in **Settings**. Serve it over HTTPS (reverse proxy): the session cookie is `Secure`, so login only works over HTTPS or on `localhost`.
+Sign in with the password from `generated a password, it is shown only once` in the output, then change it in **Settings**. By default the server listens on `127.0.0.1:7171`, use `--host 0.0.0.0` to reach it from the network.
+
+Plain HTTP works, but the password, session and keys then cross the network in clear: prefer a TLS reverse proxy that sets `X-Forwarded-Proto: https`, so that the session cookie is marked `Secure`.
 
 ```text
 curl -H "X-API-Key: gw_..." https://gowitness.example/api/statistics
