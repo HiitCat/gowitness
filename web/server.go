@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/sensepost/gowitness/web/docs"
 	httpSwagger "github.com/swaggo/http-swagger"
@@ -47,6 +48,11 @@ func (s *Server) Run() {
 	docs.SwaggerInfo.Description = "API documentation for gowitness v3"
 	docs.SwaggerInfo.Version = "1.0"
 	docs.SwaggerInfo.BasePath = "/api"
+	// document the API key, for the "Authorize" button of the Swagger UI
+	docs.SwaggerInfo.SwaggerTemplate = strings.Replace(docs.SwaggerInfo.SwaggerTemplate, `"swagger": "2.0",`, `"swagger": "2.0",
+    "securityDefinitions": { "ApiKeyAuth": { "type": "apiKey", "in": "header", "name": "X-API-Key",
+        "description": "API key created in Settings. Not needed if API authentication is disabled." } },
+    "security": [ { "ApiKeyAuth": [] } ],`, 1)
 
 	// get the router ready
 	r := chi.NewRouter()

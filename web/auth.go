@@ -60,11 +60,16 @@ type authSettings struct {
 	APIAuth bool
 }
 
-// apiPaths are public when API authentication is turned off
-var apiPaths = []string{"/api", "/screenshots", "/swagger"}
+var (
+	// publicPaths never need authentication
+	publicPaths = []string{"/login", "/favico.ico", "/swagger"}
+	// apiPaths are public when API authentication is turned off
+	apiPaths = []string{"/api", "/screenshots"}
+)
 
-func isAPIPath(p string) bool {
-	for _, prefix := range apiPaths {
+// under reports whether p is one of the prefixes or below one of them
+func under(p string, prefixes []string) bool {
+	for _, prefix := range prefixes {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}
@@ -190,15 +195,15 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := path.Clean("/" + r.URL.Path) // the router cleans the path too, check the same one
 		switch {
-		case p == "/login" || p == "/favico.ico":
+		case under(p, publicPaths):
 			next.ServeHTTP(w, r)
 		case a.validKey(r.Header.Get("X-API-Key")):
 			next.ServeHTTP(w, r)
 		case a.validSession(r):
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), viaSession, true)))
-		case !a.apiAuth.Load() && isAPIPath(p):
+		case !a.apiAuth.Load() && under(p, apiPaths):
 			next.ServeHTTP(w, r)
-		case isAPIPath(p):
+		case under(p, apiPaths):
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		default:
 			http.Redirect(w, r, "/login", http.StatusSeeOther)

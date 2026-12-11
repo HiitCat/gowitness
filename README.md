@@ -17,14 +17,14 @@
 
 ## what this fork adds
 
-The upstream report server has no authentication: anyone who can reach it can read the results and submit URLs to screenshot. This fork protects the web UI, the API, the screenshots and the Swagger docs.
+The upstream report server has no authentication: anyone who can reach it can read the results and submit URLs to screenshot. This fork protects the web UI, the API and the screenshots. The Swagger docs (`/swagger`) stay public, with an **Authorize** button to try the API with a key.
 
 - **Single user login** (`/login`). The user is `gowitness` by default (`GOWITNESS_USER` to change it).
 - **Random password on first start**, printed once in the logs. No default password.
 - **Settings tab** (`/settings`), only reachable with a login session:
   - **Account**: change the password. Changing it signs out the other sessions.
   - **API keys**: create keys to call the API with the `X-API-Key` header. Keys are shown once and can be revoked.
-  - **API authentication**: enabled by default. When disabled, `/api`, `/screenshots` and `/swagger` are public, the web interface still requires a login.
+  - **API authentication**: enabled by default. When disabled, `/api` and `/screenshots` are public, the web interface still requires a login.
 - **Storage in the gowitness database**: bcrypt password hash in `auth_users`, SHA-256 of the API keys in `auth_api_keys`, settings in `auth_settings`.
 - **Hardening**: CSRF protection, `Secure` / `HttpOnly` / `SameSite=Strict` session cookie, the `Access-Control-Allow-Origin: *` header is removed, API keys cannot change settings.
 

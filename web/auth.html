@@ -124,7 +124,7 @@ section{scroll-margin-top:16px}
 
   <section id="api" class="card">
     <div class="between">
-      <div><h2>API authentication</h2><p class="muted">Applies to <b>/api</b>, <b>/screenshots</b> and <b>/swagger</b>. The web interface always requires a login.</p></div>
+      <div><h2>API authentication</h2><p class="muted">Applies to <b>/api</b> and <b>/screenshots</b>. The web interface always requires a login, the API documentation (<b>/swagger</b>) is always public.</p></div>
       {{if .APIAuth}}<span class="pill on">Enabled</span>{{else}}<span class="pill off">Disabled</span>{{end}}
     </div>
     {{if .APIAuth}}
