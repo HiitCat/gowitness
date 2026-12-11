@@ -1,0 +1,140 @@
+{{define "head"}}<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favico.ico">
+<title>gowitness - {{.}}</title>
+<script>
+// same theme preference as the React app
+const t = localStorage.getItem("ui-theme") || "dark";
+document.documentElement.className = t === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : t;
+</script>
+<style>
+/* tokens copied from web/ui/src/index.css */
+:root{--bg:0 0% 100%;--fg:240 10% 3.9%;--primary:240 5.9% 10%;--primary-fg:0 0% 98%;--muted:240 4.8% 95.9%;--muted-fg:240 3.8% 46.1%;--destructive:0 84.2% 60.2%;--border:240 5.9% 90%}
+.dark{--bg:240 10% 3.9%;--fg:0 0% 98%;--primary:0 0% 98%;--primary-fg:240 5.9% 10%;--muted:240 3.7% 15.9%;--muted-fg:240 5% 64.9%;--destructive:0 62.8% 50%;--border:240 3.7% 15.9%;color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:hsl(var(--bg));color:hsl(var(--fg));font:14px/1.5 ui-sans-serif,system-ui,sans-serif;min-height:100vh}
+a{color:inherit;text-decoration:none}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:64px;padding:0 24px;border-bottom:1px solid hsl(var(--border))}
+.brand{white-space:nowrap;display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;padding:8px}
+.nav{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:6px;font-weight:500;color:hsl(var(--muted-fg))}
+.nav:hover{background:hsl(var(--muted));color:hsl(var(--fg))}
+.nav.active{color:hsl(var(--fg))}
+.spacer{margin-left:auto}
+main{max-width:768px;margin:0 auto;padding:32px 16px;display:grid;gap:24px}
+.center{min-height:100vh;display:grid;place-content:center;justify-items:center;gap:24px;padding:16px}
+.card{border:1px solid hsl(var(--border));border-radius:12px;box-shadow:0 1px 3px rgb(0 0 0/.1);padding:24px;display:grid;gap:16px}
+.login{width:min(360px,calc(100vw - 32px))}
+h1{font-size:24px;letter-spacing:-.025em}
+h2{font-size:16px;letter-spacing:-.025em}
+.muted{color:hsl(var(--muted-fg))}
+.error{color:hsl(var(--destructive))}
+label{display:grid;gap:6px;font-weight:500}
+input{height:36px;width:100%;padding:0 12px;border:1px solid hsl(var(--border));border-radius:6px;background:transparent;color:inherit;font:inherit}
+button{height:36px;padding:0 16px;border:1px solid transparent;border-radius:6px;background:hsl(var(--primary));color:hsl(var(--primary-fg));font:inherit;font-weight:500;cursor:pointer;white-space:nowrap}
+button:hover{opacity:.9}
+button.outline{background:transparent;color:inherit;border-color:hsl(var(--border))}
+button.danger{background:transparent;color:hsl(var(--destructive));border-color:hsl(var(--border))}
+input:focus-visible,button:focus-visible{outline:1px solid hsl(var(--fg));outline-offset:1px}
+.row{display:flex;gap:8px;align-items:center}
+code{flex:1;min-width:0;word-break:break-all;background:hsl(var(--muted));border-radius:6px;padding:8px 12px;font-size:13px}
+table{width:100%;border-collapse:collapse;text-align:left}
+th{color:hsl(var(--muted-fg));font-weight:500}
+th,td{padding:12px 8px;border-bottom:1px solid hsl(var(--border));overflow-wrap:anywhere}
+tr:last-child td{border-bottom:0}
+td:last-child{text-align:right}
+section{scroll-margin-top:16px}
+.between{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid hsl(var(--border))}
+.pill.on{color:hsl(142 70% 45%)}
+.pill.off{color:hsl(var(--destructive))}
+</style>
+</head>
+<body>{{end}}
+
+{{/* icons from lucide.dev, same set as the React app */}}
+{{define "logo"}}<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/></svg>{{end}}
+
+{{define "login"}}{{template "head" "Sign in"}}
+<div class="center">
+  <div class="brand">{{template "logo"}} gowitness, v3</div>
+  <form class="card login" method="post" action="/login">
+    <div><h1>Sign in</h1><p class="muted">Enter your credentials to continue.</p></div>
+    {{if .}}<p class="error" role="alert">{{.}}</p>{{end}}
+    <label>Username<input name="username" autocomplete="username" required autofocus></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Sign in</button>
+  </form>
+</div>
+</body></html>{{end}}
+
+{{define "header"}}<header>
+  <a class="brand" href="/">{{template "logo"}} gowitness, v3</a>
+  <a class="nav" href="/"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg> Dashboard</a>
+  <a class="nav" href="/gallery"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg> Gallery</a>
+  <a class="nav" href="/overview"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18M3 9h18M3 15h18"/></svg> Overview</a>
+  <a class="nav" href="/submit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7M16 5h6M19 2v6"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg> New Probe</a>
+  <a class="nav active" href="/settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings</a>
+  <form class="spacer" method="post" action="/logout"><button class="outline">Logout</button></form>
+</header>{{end}}
+
+{{define "settings"}}{{template "head" "Settings"}}
+{{template "header"}}
+<main>
+  <div><h1>Settings</h1><p class="muted">Signed in as <b>{{.User}}</b>.</p></div>
+
+  <section id="account" class="card">
+    <div><h2>Account</h2><p class="muted">12 characters minimum. Changing the password signs out the other sessions.</p></div>
+    {{if .EnvManaged}}
+    <p class="muted">The password is managed by the <b>GOWITNESS_PASSWORD_HASH</b> environment variable. Change it there and restart the server.</p>
+    {{else}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+    <form method="post" action="/settings/password" style="display:grid;gap:16px">
+      <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+      <label>New password<input name="new" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <div><button>Update password</button></div>
+    </form>
+    {{end}}
+  </section>
+
+  <section id="keys" class="card">
+    <div><h2>API keys</h2><p class="muted">Send a key in the <b>X-API-Key</b> header to call the API. A key gives full access to the API.</p></div>
+    {{if .NewKey}}
+    <div style="display:grid;gap:8px">
+      <p><b>Your new key.</b> <span class="muted">Copy it now, it will not be shown again.</span></p>
+      <div class="row"><code id="key">{{.NewKey}}</code>
+        <button type="button" class="outline" onclick="navigator.clipboard.writeText(document.getElementById('key').textContent).then(()=>this.textContent='Copied')">Copy</button></div>
+    </div>
+    {{end}}
+    <form class="row" method="post" action="/settings/keys">
+      <input name="name" placeholder="Key name, e.g. recon-pipeline" aria-label="Key name" maxlength="64" required><button>Create</button>
+    </form>
+    {{if .Keys}}
+    <table>
+      <tr><th>Name</th><th>Created</th><th></th></tr>
+      {{range .Keys}}<tr><td>{{.Name}}</td><td class="muted">{{.CreatedAt.Format "2006-01-02"}}</td>
+        <td><form method="post" action="/settings/keys/revoke" onsubmit="return confirm('Revoke this key?')"><input type="hidden" name="id" value="{{.ID}}"><button class="danger">Revoke</button></form></td></tr>{{end}}
+    </table>
+    {{else}}<p class="muted">No API key yet.</p>{{end}}
+  </section>
+
+  <section id="api" class="card">
+    <div class="between">
+      <div><h2>API authentication</h2><p class="muted">Applies to <b>/api</b>, <b>/screenshots</b> and <b>/swagger</b>. The web interface always requires a login.</p></div>
+      {{if .APIAuth}}<span class="pill on">Enabled</span>{{else}}<span class="pill off">Disabled</span>{{end}}
+    </div>
+    {{if .APIAuth}}
+    <form method="post" action="/settings/api-auth" onsubmit="return confirm('Anyone who can reach this server will be able to read the results, submit URLs and delete results. Continue?')">
+      <input type="hidden" name="state" value="off"><button class="danger">Disable API authentication</button>
+    </form>
+    {{else}}
+    <p class="error">The API is public: anyone who can reach this server can read the results, submit URLs and delete results.</p>
+    <form method="post" action="/settings/api-auth"><input type="hidden" name="state" value="on"><button>Enable API authentication</button></form>
+    {{end}}
+  </section>
+</main>
+</body></html>{{end}}

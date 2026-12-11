@@ -12,6 +12,82 @@
 </p>
 <br>
 
+> [!IMPORTANT]
+> **This is a fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (based on v3.2.2) that adds authentication to the report server. Everything else works like upstream.
+
+## what this fork adds
+
+The upstream report server has no authentication: anyone who can reach it can read the results and submit URLs to screenshot. This fork protects the web UI, the API, the screenshots and the Swagger docs.
+
+- **Single user login** (`/login`). The user is `gowitness` by default (`GOWITNESS_USER` to change it).
+- **Random password on first start**, printed once in the logs. No default password.
+- **Settings tab** (`/settings`), only reachable with a login session:
+  - **Account**: change the password. Changing it signs out the other sessions.
+  - **API keys**: create keys to call the API with the `X-API-Key` header. Keys are shown once and can be revoked.
+  - **API authentication**: enabled by default. When disabled, `/api`, `/screenshots` and `/swagger` are public, the web interface still requires a login.
+- **Storage in the gowitness database**: bcrypt password hash in `auth_users`, SHA-256 of the API keys in `auth_api_keys`, settings in `auth_settings`.
+- **Hardening**: CSRF protection, `Secure` / `HttpOnly` / `SameSite=Strict` session cookie, the `Access-Control-Allow-Origin: *` header is removed, API keys cannot change settings.
+
+### build
+
+`go install github.com/sensepost/gowitness@latest` installs upstream, without these changes. Build this repository instead (Go 1.26+, Chrome or Chromium needed for scans):
+
+```text
+git clone <this repository> && cd gowitness
+go build -o gowitness .
+```
+
+The web UI is already built in `web/ui/dist`. After a change in `web/ui/src`, run `npm ci && npm run build` in `web/ui` before `go build`.
+
+### first start
+
+```text
+gowitness report server
+```
+
+Look for `generated a password, it is shown only once` in the output, sign in, then change the password in **Settings**. The password is stored in the database: delete the database and a new one is generated.
+
+Lost password (SQLite):
+
+```text
+sqlite3 gowitness.sqlite3 "delete from auth_users"
+```
+
+Then restart the server to get a new password in the logs. API keys are kept.
+
+### password from the environment
+
+To manage the password outside the UI (secrets manager, config management), set a bcrypt hash. It takes precedence over the database, and the Settings page then refuses to change it:
+
+```text
+export GOWITNESS_USER=gowitness
+export GOWITNESS_PASSWORD_HASH='$2y$12$...'   # htpasswd -nBC 12 "" | tr -d ':\n'
+```
+
+### API
+
+```text
+curl -H "X-API-Key: gw_..." https://gowitness.example/api/statistics
+curl -H "X-API-Key: gw_..." -H "Content-Type: application/json" \
+  -d '{"urls":["https://example.com"]}' https://gowitness.example/api/submit
+```
+
+A key gives full access to the API, deletion included. If API authentication is disabled in Settings, the header is not needed.
+
+To turn API authentication back on without the UI (SQLite):
+
+```text
+sqlite3 gowitness.sqlite3 "update auth_settings set api_auth = 1"
+```
+
+Then restart the server.
+
+### deployment notes
+
+- Serve it over **HTTPS** (reverse proxy with TLS). The session cookie is `Secure`, so login only works over HTTPS or on `localhost`.
+- Sessions are kept in memory: restarting the server signs everyone out.
+- Failed logins are slowed down (one attempt at a time, one second delay), but there is no lockout. Do not expose it to the internet.
+
 ## introduction
 
 `gowitness` is a website screenshot utility written in Golang, that uses Chrome Headless to generate screenshots of web interfaces using the command line, with a handy report viewer to process results. Both Linux and macOS is supported, with Windows support mostly working.

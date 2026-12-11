@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/go-chi/cors"
 	"github.com/sensepost/gowitness/pkg/log"
 	"github.com/sensepost/gowitness/web/api"
 )
@@ -63,12 +62,29 @@ func (s *Server) Run() {
 		return
 	}
 
+	// authentication: everything below needs a session or an API key
+	auth, err := NewAuth(apih.DB)
+	if err != nil {
+		log.Error("could not set up authentication", "err", err)
+		return
+	}
+	r.Use(http.NewCrossOriginProtection().Handler) // rejects cross-site form posts (CSRF)
+	r.Use(auth.Middleware)
+
+	r.Get("/login", auth.LoginPage)
+	r.Post("/login", auth.Login)
+	r.Post("/logout", auth.Logout)
+	r.Route("/settings", func(r chi.Router) {
+		r.Use(auth.RequireSession)
+		r.Get("/", auth.Settings)
+		r.Post("/password", auth.ChangePassword)
+		r.Post("/keys", auth.CreateKey)
+		r.Post("/keys/revoke", auth.RevokeKey)
+		r.Post("/api-auth", auth.SetAPIAuth)
+	})
+
 	r.Route("/api", func(r chi.Router) {
 		r.Use(isJSON)
-		r.Use(cors.Handler(cors.Options{
-			AllowedOrigins: []string{"*"}, // TODO: flag this
-		}))
-
 		r.Get("/ping", apih.PingHandler)
 		r.Get("/statistics", apih.StatisticsHandler)
 		r.Get("/wappalyzer", apih.WappalyzerHandler)

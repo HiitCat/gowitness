@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { ImageIcon, ImagePlusIcon, LayoutDashboardIcon, ScanIcon, SearchIcon, TableIcon } from "lucide-react";
+import { ImageIcon, ImagePlusIcon, LayoutDashboardIcon, ScanIcon, SearchIcon, SettingsIcon, TableIcon } from "lucide-react";
 import { Form, NavLink, useSubmit } from "react-router";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -12,6 +12,11 @@ const navs = [
   { name: `Gallery`, icon: <ImageIcon className="mr-2 h-4 w-4" />, to: `/gallery` },
   { name: `Overview`, icon: <TableIcon className="mr-2 h-4 w-4" />, to: `/overview` },
   { name: `New Probe`, icon: <ImagePlusIcon className="mr-2 h-4 w-4" />, to: `/submit` }
+];
+
+// pages rendered by the Go server (web/auth.html), so plain links, not router links
+const serverNavs = [
+  { name: `Settings`, icon: <SettingsIcon className="mr-2 h-4 w-4" />, href: `/settings` }
 ];
 
 const searchOperators = [
@@ -59,7 +64,7 @@ const Navigation = () => {
       <nav className="container flex h-14 items-center">
         <NavLink to="/" className="flex items-center space-x-2 p-2">
           <ScanIcon className="h-6 w-6" />
-          <span className="font-bold">gowitness, v3</span>
+          <span className="whitespace-nowrap font-bold">gowitness, v3</span>
         </NavLink>
         {navs.map(nav => {
           return <NavLink
@@ -76,6 +81,11 @@ const Navigation = () => {
             </Button>
           </NavLink>;
         })}
+        {serverNavs.map(nav => (
+          <Button key={nav.href} variant="ghost" size="default" className="text-muted-foreground hover:text-foreground" asChild>
+            <a href={nav.href}>{nav.icon} {nav.name}</a>
+          </Button>
+        ))}
       </nav>
 
       <div className="flex w-full items-center gap-4 md:ml-auto md:gap-2 lg:gap-4">
