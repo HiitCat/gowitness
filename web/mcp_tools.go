@@ -17,10 +17,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nfnt/resize"
+	"github.com/sensepost/gowitness/internal/version"
 	"github.com/sensepost/gowitness/pkg/models"
+	"gorm.io/gorm"
 )
 
 // limits that keep tool results usable by an LLM
@@ -31,7 +34,6 @@ const (
 	maxListLimit      = 100
 	maxSearchLimit    = 500
 	maxLogEntries     = 500
-	maxScanURLs       = 1000
 )
 
 type mcpContent struct {
@@ -132,27 +134,23 @@ func array(description string, items map[string]any) map[string]any {
 	return map[string]any{"type": "array", "description": description, "items": items}
 }
 
-// browser options, same fields as the /api/submit endpoints
-var browserOptions = map[string]any{
-	"type":        "object",
-	"description": "Optional browser settings.",
-	"properties": props{
+// browserOptions is the schema of scanOptions; threads only applies to start_scan
+func browserOptions(withThreads bool) map[string]any {
+	p := props{
 		"window_x":   integer("Browser window width in pixels.", 1, 0, 1920),
 		"window_y":   integer("Browser window height in pixels.", 1, 0, 1080),
-		"user_agent": str("User-Agent header to send."),
-		"timeout":    integer("Seconds to wait for the page to load.", 1, 0, 60),
-		"delay":      integer("Seconds to wait after the page loaded, before the screenshot.", 1, 0, 3),
-		"format":     map[string]any{"type": "string", "enum": []string{"jpeg", "png"}, "description": "Screenshot format."},
-	},
-}
-
-type browserOpts struct {
-	X         int    `json:"window_x,omitempty"`
-	Y         int    `json:"window_y,omitempty"`
-	UserAgent string `json:"user_agent,omitempty"`
-	Timeout   int    `json:"timeout,omitempty"`
-	Delay     int    `json:"delay,omitempty"`
-	Format    string `json:"format,omitempty"`
+		"full_page":  boolean("Capture the whole scrolled page instead of the visible window.", false),
+		"format":     map[string]any{"type": "string", "enum": []string{"jpeg", "png"}, "description": "Screenshot format, jpeg by default."},
+		"timeout":    integer("Seconds to wait for a page to load.", 1, 0, 60),
+		"delay":      integer("Seconds to wait after the page loaded, before the screenshot.", 0, 0, 0),
+		"user_agent": str("User-Agent header to send. A recent desktop Chrome by default."),
+		"headers":    array("Extra HTTP headers, e.g. [\"Authorization: Bearer xxx\", \"Cookie: a=b\"].", map[string]any{"type": "string"}),
+		"proxy":      str("Proxy for Chrome: http://, https://, socks4:// or socks5://host:port (e.g. Burp on http://127.0.0.1:8080)."),
+	}
+	if withThreads {
+		p["threads"] = integer("Pages captured in parallel.", 1, maxScanThreads, 6)
+	}
+	return map[string]any{"type": "object", "description": "Optional browser settings.", "properties": p}
 }
 
 func decode(args json.RawMessage, v any) error {
@@ -376,13 +374,27 @@ func (m *MCP) screenshotBytes(r *models.Result) ([]byte, error) {
 
 // ---- tools
 
+type listRow struct {
+	ID              uint     `json:"id"`
+	URL             string   `json:"url"`
+	FinalURL        string   `json:"final_url,omitempty"`
+	ResponseCode    int      `json:"response_code"`
+	Title           string   `json:"title"`
+	Failed          bool     `json:"failed,omitempty"`
+	FailedReason    string   `json:"failed_reason,omitempty"`
+	ProbedAt        string   `json:"probed_at"`
+	PerceptionGroup uint     `json:"perception_group,omitempty"`
+	Technologies    []string `json:"technologies"`
+}
+
 var mcpTools = []mcpTool{
 	{
 		Name:  "get_statistics",
 		Title: "Get statistics",
-		Description: "Get an overview of the gowitness database: number of results, headers, network and console logs, " +
-			"database size in bytes, and the number of results per HTTP status code.",
-		Summary:  "Database overview: counts and results per HTTP status code.",
+		Description: "Overview of the gowitness database and server: number of results (and failed ones), " +
+			"first and last capture time, results per HTTP status code, number of headers, network and console logs, " +
+			"database size, gowitness version, running scans and scan limits. Start here to see what is available.",
+		Summary:  "Database and server overview: counts, status codes, dates, running scans.",
 		Input:    object(props{}),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
 		Run: func(ctx context.Context, m *MCP, _ json.RawMessage) (*mcpResult, error) {
@@ -390,98 +402,132 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return nil, err
 			}
-			var v any
-			json.Unmarshal(data, &v)
-			return jsonResult(v)
+			stats := map[string]any{}
+			if err := json.Unmarshal(data, &stats); err != nil {
+				return nil, err
+			}
+
+			var failed int64
+			m.db.Model(&models.Result{}).Where("failed = ?", true).Count(&failed)
+			stats["failed_results"] = failed
+			var first, last models.Result
+			if m.db.Select("probed_at").Order("probed_at ASC").Limit(1).Find(&first).RowsAffected > 0 {
+				stats["first_capture"] = first.ProbedAt.Format(time.RFC3339)
+			}
+			if m.db.Select("probed_at").Order("probed_at DESC").Limit(1).Find(&last).RowsAffected > 0 {
+				stats["last_capture"] = last.ProbedAt.Format(time.RFC3339)
+			}
+
+			running := 0
+			m.jobsMu.Lock()
+			for _, j := range m.jobs {
+				if j.view(false).Status == "running" {
+					running++
+				}
+			}
+			m.jobsMu.Unlock()
+			stats["gowitness_version"] = version.Version
+			stats["scans_running"] = running
+			stats["limits"] = map[string]any{
+				"max_urls_per_scan": maxScanTargets, "largest_cidr_ipv4": fmt.Sprintf("/%d", 32-maxCIDRBits),
+				"max_parallel_pages": maxScanThreads,
+			}
+			return jsonResult(stats)
 		},
 	},
 	{
 		Name:  "list_results",
 		Title: "List results",
-		Description: "List screenshot results, in database order. " +
-			"Each result has an id, URL, HTTP status code, page title, technologies and whether the capture failed. " +
-			"Filter by status codes or technologies (exact names, see list_technologies). " +
-			"Use page and limit to go through large databases, and get_result or get_screenshot with an id for more.",
-		Summary: "Browse results with filters (status codes, technologies) and pagination.",
+		Description: "List captured results, newest first: id, URL, final URL after redirects, HTTP status code, page title, " +
+			"technologies, capture time, and the failure reason for failed captures. " +
+			"Filter by status codes, technologies (exact names from list_technologies) or failure. " +
+			"group_by_perception orders visually similar pages next to each other (same perception_group). " +
+			"For text search use search_results. total is the number of results matching the filters.",
+		Summary: "Browse results, newest first, filtered by status code, technology or failure.",
 		Input: object(props{
 			"page":                integer("Page number, starting at 1.", 1, 0, 1),
 			"limit":               integer("Results per page.", 1, maxListLimit, 25),
-			"status_codes":        array("Only results with one of these HTTP status codes, e.g. [200, 401].", map[string]any{"type": "integer"}),
+			"status_codes":        array("Only these HTTP status codes, e.g. [200, 401, 403].", map[string]any{"type": "integer"}),
 			"technologies":        array("Only results using one of these technologies, exact names from list_technologies.", map[string]any{"type": "string"}),
-			"include_failed":      boolean("Include results where the capture failed.", true),
-			"group_by_perception": boolean("Order by perception hash group, so that visually similar pages are next to each other.", false),
+			"failed":              map[string]any{"type": "boolean", "description": "true: only failed captures, false: only successful ones. Omit for both."},
+			"group_by_perception": boolean("Order by perception group, so that visually similar pages are next to each other.", false),
 		}),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
 		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
 			var a struct {
-				Page          int      `json:"page"`
-				Limit         int      `json:"limit"`
-				StatusCodes   []int    `json:"status_codes"`
-				Technologies  []string `json:"technologies"`
-				IncludeFailed *bool    `json:"include_failed"`
-				Perception    bool     `json:"group_by_perception"`
+				Page         int      `json:"page"`
+				Limit        int      `json:"limit"`
+				StatusCodes  []int    `json:"status_codes"`
+				Technologies []string `json:"technologies"`
+				Failed       *bool    `json:"failed"`
+				Perception   bool     `json:"group_by_perception"`
 			}
 			if err := decode(args, &a); err != nil {
 				return nil, err
 			}
-			q := url.Values{}
-			q.Set("page", strconv.Itoa(clamp(a.Page, 1, 1<<30)))
-			q.Set("limit", strconv.Itoa(clamp(a.Limit, 25, maxListLimit)))
-			if len(a.StatusCodes) > 0 {
-				codes := make([]string, len(a.StatusCodes))
-				for i, c := range a.StatusCodes {
-					codes[i] = strconv.Itoa(c)
-				}
-				q.Set("status", strings.Join(codes, ","))
-			}
-			if len(a.Technologies) > 0 {
-				q.Set("technologies", strings.Join(a.Technologies, ","))
-			}
-			if a.IncludeFailed != nil {
-				q.Set("failed", strconv.FormatBool(*a.IncludeFailed))
-			}
-			q.Set("perception", strconv.FormatBool(a.Perception))
+			page, limit := clamp(a.Page, 1, 1<<30), clamp(a.Limit, 25, maxListLimit)
 
-			data, err := m.callAPI(ctx, http.MethodGet, "/results/gallery?"+q.Encode(), nil)
+			filter := func(q *gorm.DB) *gorm.DB {
+				if len(a.StatusCodes) > 0 {
+					q = q.Where("response_code IN ?", a.StatusCodes)
+				}
+				if len(a.Technologies) > 0 {
+					q = q.Where("id IN (?)", m.db.Model(&models.Technology{}).Select("result_id").Where("value IN ?", a.Technologies))
+				}
+				if a.Failed != nil {
+					q = q.Where("failed = ?", *a.Failed)
+				}
+				return q
+			}
+			var total int64
+			if err := filter(m.db.WithContext(ctx).Model(&models.Result{})).Count(&total).Error; err != nil {
+				return nil, err
+			}
+			order := "id DESC"
+			if a.Perception {
+				order = "perception_hash_group_id DESC, id DESC"
+			}
+			var found []models.Result
+			err := filter(m.db.WithContext(ctx).Model(&models.Result{})).
+				Select("id", "url", "final_url", "response_code", "title", "failed", "failed_reason", "probed_at", "perception_hash_group_id").
+				Preload("Technologies").Order(order).Limit(limit).Offset((page - 1) * limit).Find(&found).Error
 			if err != nil {
 				return nil, err
 			}
-			var g struct {
-				Results    []map[string]any `json:"results"`
-				Page       int              `json:"page"`
-				Limit      int              `json:"limit"`
-				TotalCount int64            `json:"total_count"`
+
+			rows := []listRow{}
+			for _, r := range found {
+				row := listRow{
+					ID: r.ID, URL: r.URL, ResponseCode: r.ResponseCode, Title: r.Title, Failed: r.Failed,
+					FailedReason: r.FailedReason, ProbedAt: r.ProbedAt.Format(time.RFC3339),
+					PerceptionGroup: r.PerceptionHashGroupId, Technologies: []string{},
+				}
+				if r.FinalURL != r.URL {
+					row.FinalURL = r.FinalURL
+				}
+				for _, t := range r.Technologies {
+					row.Technologies = append(row.Technologies, t.Value)
+				}
+				rows = append(rows, row)
 			}
-			if err := json.Unmarshal(data, &g); err != nil {
-				return nil, err
-			}
-			for _, r := range g.Results {
-				delete(r, "screenshot") // base64 image, use get_screenshot
-			}
-			if g.Results == nil {
-				g.Results = []map[string]any{}
-			}
-			return jsonResult(map[string]any{
-				"page": g.Page, "limit": g.Limit, "returned": len(g.Results),
-				"database_total": g.TotalCount, // all results, filters not applied
-				"results":        g.Results,
-			})
+			return jsonResult(map[string]any{"page": page, "limit": limit, "total": total, "returned": len(rows), "results": rows})
 		},
 	},
 	{
 		Name:  "search_results",
 		Title: "Search results",
-		Description: "Search results. Free text matches the URL, final URL and page title. Operators narrow the search:\n" +
+		Description: "Search results with the syntax of the web interface. Free text matches the URL, final URL and page title. " +
+			"Operators narrow the search:\n" +
 			"- title:<text> page title\n" +
 			"- body:<text> HTML body\n" +
 			"- tech:<text> detected technology\n" +
 			"- header:<text> HTTP response header value\n" +
-			"- p:<hash> perception hash (finds visually similar pages, the hash comes from get_result)\n" +
-			"Quote values with spaces: title:\"login page\". Several operators return the union of their matches. " +
-			"Matching is a substring match. Each match lists the fields that matched.",
-		Summary: "Search by text, title, body, technology, header or perception hash.",
+			"- p:<hash> perception hash, finds visually similar pages (the hash comes from get_result)\n" +
+			"Quote values with spaces: title:\"sign in\". Several operators return the union of their matches. " +
+			"Matching is a case insensitive substring match. Each match lists the fields that matched.",
+		Summary: "Search by text, title, HTML body, technology, header or perception hash.",
 		Input: object(props{
-			"query": str("Search query, e.g. `tech:jenkins` or `title:\"sign in\" header:nginx` or `admin`."),
+			"query": str("Search query, e.g. `tech:jenkins`, `title:\"sign in\" header:nginx` or `admin`."),
 			"limit": integer("Maximum results to return.", 1, maxSearchLimit, 50),
 		}, "query"),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
@@ -507,7 +553,7 @@ var mcpTools = []mcpTool{
 			total := len(found)
 			found = found[:min(total, clamp(a.Limit, 50, maxSearchLimit))]
 			for _, r := range found {
-				delete(r, "screenshot")
+				delete(r, "screenshot") // base64 image, use get_screenshot
 			}
 			if found == nil {
 				found = []map[string]any{}
@@ -518,15 +564,15 @@ var mcpTools = []mcpTool{
 	{
 		Name:  "get_result",
 		Title: "Get result details",
-		Description: "Get everything gowitness recorded for one result: URLs, status, title, technologies, response headers, " +
-			"cookies, TLS certificate, perception hash. Network requests, console messages and the HTML body are large, " +
-			"so they are only included on request.",
+		Description: "Everything gowitness recorded for one result: URL and final URL, status, title, technologies, " +
+			"response headers, cookies, TLS certificate (issuer, subject, SANs, validity), perception hash. " +
+			"The HTML body, the network requests and the console messages are large: they are only included on request.",
 		Summary: "Full details of a result: headers, cookies, TLS, technologies, optional HTML and logs.",
 		Input: object(props{
-			"id":              integer("Result id, from list_results or search_results.", 1, 0, 0),
+			"id":              integer("Result id, from list_results, search_results or scan_status.", 1, 0, 0),
 			"include_html":    boolean("Include the HTML body.", false),
 			"html_max_chars":  integer("Truncate the HTML body to this many bytes.", 1, 200000, 20000),
-			"include_network": boolean("Include the network requests made by the page.", false),
+			"include_network": boolean("Include the network requests made by the page (URL, status, remote IP, MIME type).", false),
 			"include_console": boolean("Include the browser console messages.", false),
 			"max_log_entries": integer("Maximum network and console entries.", 1, maxLogEntries, 100),
 		}, "id"),
@@ -559,12 +605,12 @@ var mcpTools = []mcpTool{
 	{
 		Name:  "get_screenshot",
 		Title: "Get screenshot",
-		Description: "Get the screenshot of a result as an image, to see what the page looks like " +
-			"(login form, default install page, error page, admin panel...). " +
-			"Wide images are scaled down to max_width, very tall full-page captures are cropped to the top.",
+		Description: "The screenshot of a stored result, as an image you can look at: login form, default install page, " +
+			"error page, admin panel, exposed data... Wide images are scaled down to max_width, " +
+			"full-page captures taller than 8000 pixels are cropped to the top.",
 		Summary: "The screenshot of a result, as an image the LLM can see.",
 		Input: object(props{
-			"id":        integer("Result id, from list_results or search_results.", 1, 0, 0),
+			"id":        integer("Result id, from list_results, search_results or scan_status.", 1, 0, 0),
 			"max_width": integer("Scale the image down to this width in pixels. 0 keeps the original size.", 0, 8000, defaultImageWidth),
 		}, "id"),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
@@ -598,7 +644,7 @@ var mcpTools = []mcpTool{
 	{
 		Name:  "list_technologies",
 		Title: "List technologies",
-		Description: "List every technology detected across all results (web servers, frameworks, CMS, libraries...). " +
+		Description: "Every technology detected across all results (web servers, frameworks, CMS, JavaScript libraries...). " +
 			"Use the exact names with list_results, or with tech: in search_results.",
 		Summary:  "All technologies detected in the results.",
 		Input:    object(props{}),
@@ -616,24 +662,27 @@ var mcpTools = []mcpTool{
 	{
 		Name:  "screenshot_url",
 		Title: "Screenshot a URL",
-		Description: "Open one URL now in headless Chrome on the gowitness server and return the page details and its screenshot. " +
-			"The result is NOT stored in the database (use submit_scan for that). " +
+		Description: "Open one URL now in headless Chrome on the gowitness server, wait for it, and return the page details " +
+			"(status, title, headers, TLS, technologies) with its screenshot. Not stored unless save is true; " +
+			"a saved capture gets an id like any scan result. For several URLs use start_scan. " +
 			"The request comes from the gowitness server, so it reaches what that server can reach. " +
 			"Takes up to the timeout (60 seconds by default).",
-		Summary: "Capture one URL now and see it (not stored). The server browses the URL.",
+		Summary: "Capture one URL now and see it, optionally stored. The server browses the URL.",
 		Input: object(props{
 			"url":                str("Full URL, with http:// or https://."),
+			"save":               boolean("Store the result in the database, like a scan result.", false),
 			"include_screenshot": boolean("Return the screenshot as an image.", true),
 			"max_width":          integer("Scale the image down to this width in pixels. 0 keeps the original size.", 0, 8000, defaultImageWidth),
-			"options":            browserOptions,
+			"options":            browserOptions(false),
 		}, "url"),
 		OpenWorld: true, DefaultOn: true,
 		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
 			a := struct {
 				URL        string       `json:"url"`
+				Save       bool         `json:"save"`
 				Screenshot *bool        `json:"include_screenshot"`
 				MaxWidth   int          `json:"max_width"`
-				Options    *browserOpts `json:"options"`
+				Options    *scanOptions `json:"options"`
 			}{MaxWidth: defaultImageWidth}
 			if err := decode(args, &a); err != nil {
 				return nil, err
@@ -641,15 +690,14 @@ var mcpTools = []mcpTool{
 			if err := checkURL(a.URL); err != nil {
 				return nil, err
 			}
-			data, err := m.callAPI(ctx, http.MethodPost, "/submit/single", map[string]any{"url": a.URL, "options": a.Options})
+			if a.Options != nil {
+				a.Options.Threads = 0
+			}
+			r, err := m.capture(a.URL, a.Options, a.Save)
 			if err != nil {
 				return nil, err
 			}
-			var r models.Result
-			if err := json.Unmarshal(data, &r); err != nil {
-				return nil, err
-			}
-			summary, err := json.MarshalIndent(view(&r, viewOptions{}), "", "  ")
+			summary, err := json.MarshalIndent(view(r, viewOptions{}), "", "  ")
 			if err != nil {
 				return nil, err
 			}
@@ -658,8 +706,13 @@ var mcpTools = []mcpTool{
 				result.IsError = true
 				return result, nil
 			}
-			if (a.Screenshot == nil || *a.Screenshot) && r.Screenshot != "" {
-				raw, err := base64.StdEncoding.DecodeString(r.Screenshot)
+			if a.Screenshot == nil || *a.Screenshot {
+				var raw []byte
+				if a.Save {
+					raw, err = m.screenshotBytes(r) // written to disk with the result
+				} else {
+					raw, err = base64.StdEncoding.DecodeString(r.Screenshot)
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -673,52 +726,93 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
-		Name:  "submit_scan",
-		Title: "Scan URLs",
-		Description: "Screenshot a list of URLs in the background and store the results in the database. " +
-			"Returns immediately: results appear in list_results and search_results as each capture completes " +
-			"(roughly a few seconds per URL). The requests come from the gowitness server. " +
-			"URLs must be full http:// or https:// URLs; to scan both, submit both.",
-		Summary: "Capture many URLs in the background and store them. The server browses the URLs.",
+		Name:  "start_scan",
+		Title: "Start a scan",
+		Description: "Screenshot many targets in the background and store the results. Combine any of these sources:\n" +
+			"- urls: full http:// or https:// URLs\n" +
+			"- cidrs: networks or single IPs (e.g. 10.0.0.0/24), probed on ports (80 and 443 by default): " +
+			"port 80 in http, 443 in https, other ports in both\n" +
+			"- nmap_xml: the content of an nmap XML report (-oX); open ports with a web service are used, " +
+			"or every open port with nmap_all_ports\n" +
+			"- nessus_xml: the content of a .nessus export; web services found by Service Detection are used\n" +
+			fmt.Sprintf("Up to %d URLs per scan, duplicates removed. ", maxScanTargets) +
+			"Returns a scan_id at once: follow it with scan_status, then use the result ids with get_result or get_screenshot. " +
+			"Unreachable targets are not stored. The requests come from the gowitness server.",
+		Summary: "Scan URLs, CIDRs, an nmap or a Nessus export in the background. The server browses the targets.",
 		Input: object(props{
-			"urls":    array("Full URLs, with http:// or https://.", map[string]any{"type": "string"}),
-			"options": browserOptions,
-		}, "urls"),
+			"urls":           array("Full URLs, with http:// or https://.", map[string]any{"type": "string"}),
+			"cidrs":          array("Networks or IPs, e.g. [\"10.0.0.0/24\", \"192.168.1.10\"].", map[string]any{"type": "string"}),
+			"ports":          array("Ports to probe on the cidrs, e.g. [80, 443, 8080, 8443]. Default [80, 443].", map[string]any{"type": "integer"}),
+			"nmap_xml":       str("Content of an nmap XML report (nmap -oX)."),
+			"nmap_all_ports": boolean("Use every open port of the nmap report, not only the ones nmap identified as web services.", false),
+			"nessus_xml":     str("Content of a .nessus export."),
+			"hostnames":      boolean("Also probe the hostnames found in the nmap or Nessus export (virtual hosts).", false),
+			"options":        browserOptions(true),
+		}),
 		OpenWorld: true, DefaultOn: true,
 		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
 			var a struct {
-				URLs    []string     `json:"urls"`
-				Options *browserOpts `json:"options"`
+				scanSources
+				Options *scanOptions `json:"options"`
 			}
 			if err := decode(args, &a); err != nil {
 				return nil, err
 			}
-			switch {
-			case len(a.URLs) == 0:
-				return nil, errors.New("urls is required")
-			case len(a.URLs) > maxScanURLs:
-				return nil, fmt.Errorf("at most %d URLs per call", maxScanURLs)
-			}
-			var invalid []string
-			for _, u := range a.URLs {
-				if checkURL(u) != nil {
-					invalid = append(invalid, u)
-				}
-			}
-			if len(invalid) > 0 {
-				return nil, fmt.Errorf("invalid URLs, use full http:// or https:// URLs: %s", strings.Join(invalid, ", "))
-			}
-			if _, err := m.callAPI(ctx, http.MethodPost, "/submit", map[string]any{"urls": a.URLs, "options": a.Options}); err != nil {
+			targets, sources, err := a.targets()
+			if err != nil {
 				return nil, err
 			}
-			return textResult(fmt.Sprintf("Scan started for %d URL(s). Results are stored as each capture completes: "+
-				"check list_results or search_results in a moment.", len(a.URLs))), nil
+			job, err := m.startScan(targets, sources, a.Options)
+			if err != nil {
+				return nil, err
+			}
+			return jsonResult(map[string]any{
+				"scan_id": job.ID, "targets": len(targets), "sources": sources,
+				"targets_preview": targets[:min(len(targets), 20)],
+				"next":            "The scan runs in the background: call scan_status with this scan_id until status is done.",
+			})
+		},
+	},
+	{
+		Name:  "scan_status",
+		Title: "Scan status",
+		Description: "Follow scans started with start_scan: status (running or done), number of targets, results stored so far, " +
+			"duration, and with a scan_id the ids of the stored results (use them with get_result or get_screenshot). " +
+			"results_stored can stay lower than targets: unreachable targets are not stored. " +
+			"Without scan_id, lists the recent scans. Scans are tracked in memory: the list is empty after a server restart.",
+		Summary:  "Progress and result ids of the scans started with start_scan.",
+		Input:    object(props{"scan_id": str("Scan id returned by start_scan. Omit to list the recent scans.")}),
+		ReadOnly: true, Idempotent: true, DefaultOn: true,
+		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
+			var a struct {
+				ScanID string `json:"scan_id"`
+			}
+			if err := decode(args, &a); err != nil {
+				return nil, err
+			}
+			m.jobsMu.Lock()
+			jobs := append([]*scanJob{}, m.jobs...)
+			m.jobsMu.Unlock()
+
+			if a.ScanID == "" {
+				scans := []scanView{}
+				for i := len(jobs) - 1; i >= 0; i-- {
+					scans = append(scans, jobs[i].view(false))
+				}
+				return jsonResult(map[string]any{"scans": scans})
+			}
+			for _, j := range jobs {
+				if j.ID == a.ScanID {
+					return jsonResult(j.view(true))
+				}
+			}
+			return nil, fmt.Errorf("unknown scan_id %q (scans are kept in memory, the list is lost when the server restarts)", a.ScanID)
 		},
 	},
 	{
 		Name:        "delete_result",
 		Title:       "Delete a result",
-		Description: "Permanently delete one result and everything recorded with it (headers, logs, cookies...). Cannot be undone.",
+		Description: "Permanently delete one result and everything recorded with it (headers, cookies, logs, TLS details). Cannot be undone.",
 		Summary:     "Permanently delete a result.",
 		Input: object(props{
 			"id": integer("Result id to delete.", 1, 0, 0),

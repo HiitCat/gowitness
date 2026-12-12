@@ -70,33 +70,52 @@ Node based clients (`mcp-remote`, most desktop apps) refuse a self-signed certif
 
 | tool | what it does | default |
 |---|---|---|
-| `get_statistics` | Database overview: number of results, headers, logs, size, results per HTTP status code. | on |
-| `list_results` | Browse results with pagination, filtered by status codes, technologies, failed captures. Can group visually similar pages. | on |
-| `search_results` | Search with the same syntax as the web UI: free text, `title:`, `body:`, `tech:`, `header:`, `p:` (perception hash). | on |
+| `get_statistics` | Database and server overview: results (and failed ones), first and last capture, results per HTTP status code, logs, size, version, running scans, scan limits. | on |
+| `list_results` | Results newest first, filtered by status codes, technologies or failure, with pagination. Can group visually similar pages. | on |
+| `search_results` | Search with the web UI syntax: free text, `title:`, `body:`, `tech:`, `header:`, `p:` (perception hash). | on |
 | `get_result` | Everything recorded for a result: URLs, status, title, technologies, headers, cookies, TLS certificate, perception hash. HTML body, network requests and console messages on request. | on |
 | `get_screenshot` | The screenshot of a result, returned as an image the LLM can see. | on |
 | `list_technologies` | All technologies detected across the results. | on |
-| `screenshot_url` | Capture one URL now and return its details and screenshot. Not stored. | on |
-| `submit_scan` | Capture a list of URLs (up to 1000) in the background and store the results. | on |
+| `screenshot_url` | Capture one URL now and return its details and screenshot. Stored only with `save`. | on |
+| `start_scan` | Scan in the background: URLs, CIDRs with ports, an nmap XML report or a Nessus export. Returns a `scan_id`. | on |
+| `scan_status` | Progress of the scans (running or done, results stored) and the ids of their results. | on |
 | `delete_result` | Permanently delete a result. | **off** |
 
-Tools carry the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`...), so clients can ask for confirmation before a tool that browses URLs or deletes data. Each tool describes its arguments in its input schema.
+Tools carry the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`...), so clients can ask for confirmation before a tool that browses URLs or deletes data. Every argument is described in the tool's input schema.
 
 ### arguments
 
-- **`list_results`**: `page` (from 1), `limit` (1 to 100, default 25), `status_codes` (e.g. `[200, 401]`), `technologies` (exact names from `list_technologies`), `include_failed` (default true), `group_by_perception` (default false). `database_total` counts all results, filters not applied.
+- **`list_results`**: `page` (from 1), `limit` (1 to 100, default 25), `status_codes` (e.g. `[200, 401]`), `technologies` (exact names from `list_technologies`), `failed` (`true` only failed captures, `false` only successful ones, omitted both), `group_by_perception`.
 - **`search_results`**: `query` (required), `limit` (1 to 500, default 50). Quote values with spaces: `title:"sign in"`.
 - **`get_result`**: `id` (required), `include_html`, `html_max_chars` (default 20000), `include_network`, `include_console`, `max_log_entries` (default 100).
 - **`get_screenshot`**: `id` (required), `max_width` (default 1568, `0` for the original size).
-- **`screenshot_url`**: `url` (required, with `http://` or `https://`), `include_screenshot` (default true), `max_width`, `options`.
-- **`submit_scan`**: `urls` (required), `options`.
+- **`screenshot_url`**: `url` (required), `save` (default false), `include_screenshot` (default true), `max_width`, `options`.
+- **`start_scan`**: at least one of `urls`, `cidrs` (with `ports`, default `[80, 443]`), `nmap_xml`, `nessus_xml`; `nmap_all_ports`, `hostnames`, `options`.
+- **`scan_status`**: `scan_id`, or nothing to list the recent scans.
 - **`delete_result`**: `id` (required).
 
-`options` sets the browser for a capture: `window_x`, `window_y`, `user_agent`, `timeout` (seconds), `delay` (seconds after load), `format` (`jpeg` or `png`).
+`options` sets the browser: `window_x`, `window_y`, `full_page`, `format` (`jpeg` or `png`), `timeout`, `delay` (seconds), `user_agent`, `headers` (e.g. `["Authorization: Bearer xxx"]`), `proxy` (`http://`, `https://`, `socks4://` or `socks5://`, e.g. Burp), and for `start_scan` `threads` (1 to 20, default 6).
+
+### scans
+
+- **CIDRs**: port 80 is probed in `http`, 443 in `https`, other ports in both. A single IP works too. Largest network: a /16.
+- **nmap**: open ports that nmap identified as a web service (`http`, `https`, `http-proxy`, `http-alt`...), in `http` and `https`. `nmap_all_ports` uses every open port. Use `-sV` so that nmap names the services.
+- **Nessus**: the web servers found by the *Service Detection* plugin, the same filter as `gowitness scan nessus`.
+- Up to 4096 URLs per scan, duplicates removed. Unreachable targets are not stored, so `results_stored` can stay lower than `targets`.
+- Scans are tracked in memory: `scan_status` forgets them when the server restarts, their results stay in the database.
 
 ### screenshots
 
 Images are scaled down to 1568 pixels wide by default, a good size for vision models, and full-page captures taller than 8000 pixels are cropped to the top. Changed images are sent as JPEG.
+
+### not included, on purpose
+
+Other gowitness MCP servers wrap the command line. This one runs inside the report server, so some of their tools are not needed or are left out:
+
+- **Run any gowitness command**, help and command list: covered by the tools above, and arbitrary flags can write files anywhere the server can.
+- **Workspace files** (read, write, list): scans take URLs, CIDRs and exports directly, results are in the database.
+- **Raw SQL** (`db_query`, `db_schema`): the database also holds the password hash, the key hashes and the settings. The structured tools and the search cover the usual questions.
+- **Screenshots by file name**: every capture made through the server is a result with an id.
 
 ## example prompts
 
@@ -105,12 +124,14 @@ Images are scaled down to 1568 pixels wide by default, a good size for vision mo
 - *Group the results by visual similarity and show me one screenshot per group.*
 - *Which hosts run Jenkins, Grafana or Tomcat? Check their screenshots for default installs.*
 - *Screenshot https://intranet.example and tell me what it is.*
-- *Scan this list of URLs, wait a minute, then summarise what you found.*
+- *Scan this list of URLs, follow the scan, then summarise what you found.*
+- *Scan 10.0.0.0/24 on ports 80, 443, 8080 and 8443 through my Burp proxy on http://127.0.0.1:8080.*
+- *Here is my nmap report: screenshot every web service in it and tell me which ones look interesting.*
 
 ## security
 
 - **An MCP key can use every enabled tool**, and nothing else: it does not work on the REST API, and API keys do not work on `/mcp`. Give each client its own key, and revoke keys you no longer use.
-- **`screenshot_url` and `submit_scan` make the gowitness server browse URLs chosen by the LLM**, including internal addresses that the server can reach. Turn them off if the LLM should only read existing results.
+- **`screenshot_url` and `start_scan` make the gowitness server browse URLs chosen by the LLM**, including internal addresses that the server can reach. Turn them off if the LLM should only read existing results.
 - **Scanned pages are untrusted input.** Titles, HTML, headers and console messages are returned to the LLM and can contain prompt injection. Keep `delete_result` off unless you need it, and prefer clients that ask before running tools.
 - **If API authentication is disabled** in Settings, `/mcp` is public like the rest of the API.
 - Tool calls are logged by the server (`MCP tool call`, with the arguments).
@@ -123,12 +144,12 @@ Images are scaled down to 1568 pixels wide by default, a good size for vision mo
 | `401 unauthorized` | Missing or revoked key, an API key used instead of an MCP key, or header not sent by the client. |
 | `403` | The request has a browser `Origin` or `Sec-Fetch-Site` from another site (CSRF protection). Use a non-browser client, or a proxy mode. |
 | a tool is missing | It is unchecked in the MCP tab, or the client cached the old list: reconnect it. |
-| `screenshot_url` fails | Chrome or Chromium is not installed on the gowitness server, or the URL is not reachable from it. |
+| `screenshot_url` fails, or a scan stores nothing | Chrome or Chromium is not installed on the gowitness server, or the targets are not reachable from it. |
 
 ## protocol notes
 
 - Stateless: no session id, every request is independent.
-- `POST /mcp` only. Responses are plain JSON, without SSE streams. `GET` and `DELETE` answer `405`.
+- `POST /mcp` only, up to 16 MB per request (for nmap and Nessus exports). Responses are plain JSON, without SSE streams. `GET` and `DELETE` answer `405`.
 - Supported methods: `initialize`, `ping`, `tools/list`, `tools/call`. Notifications are accepted and ignored. JSON-RPC batches are accepted.
 - Tool errors come back as results with `isError: true`, so the LLM can read them and adjust.
-- The tools call the same handlers as the REST API (`/api`), see `/swagger` for the API itself.
+- Most tools call the same handlers as the REST API (`/api`), see `/swagger` for the API itself. Scans and `list_results` use gowitness directly, for scan tracking, CIDR and export support, and the failure filter.

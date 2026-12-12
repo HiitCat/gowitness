@@ -97,7 +97,7 @@ func (s *Server) Run() {
 	r.Mount("/api", apiRouter)
 
 	// MCP server, it calls the api router in process
-	mcp, err := NewMCP(apih.DB, apiRouter, s.ScreenshotPath, auth)
+	mcp, err := NewMCP(apih.DB, apih.DbURI, apiRouter, s.ScreenshotPath, auth)
 	if err != nil {
 		log.Error("could not set up the MCP server", "err", err)
 		return

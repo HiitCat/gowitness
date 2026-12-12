@@ -21,7 +21,7 @@
 |---|---|
 | **Login** | Single user, `gowitness` by default (`GOWITNESS_USER`). A random password is printed once in the logs on first start. |
 | **Settings tab** | Change the password, manage **API keys** (`gw_...`), turn API authentication off. |
-| **MCP tab** | MCP server on `/mcp` so that LLM clients (Claude, Cursor, VS Code...) can search results, see screenshots and capture URLs. Disabled by default, each of the 9 tools can be turned on or off, separate **MCP keys** (`gwmcp_...`). See **[MCP.md](MCP.md)**. |
+| **MCP tab** | MCP server on `/mcp` so that LLM clients (Claude, Cursor, VS Code...) can search results, see screenshots and scan URLs, CIDRs or nmap / Nessus exports. Disabled by default, each of the 10 tools can be turned on or off, separate **MCP keys** (`gwmcp_...`). See **[MCP.md](MCP.md)**. |
 | **Access** | The UI needs a login, `/api` and `/screenshots` an API key, `/mcp` an MCP key, sent as `X-API-Key` or `Authorization: Bearer`. `/swagger` stays public. |
 | **Hardening** | CSRF protection, `HttpOnly` / `SameSite=Strict` cookie (`Secure` over HTTPS), no `Access-Control-Allow-Origin: *`, keys cannot change settings. |
 | **Storage** | In the gowitness database: bcrypt password hash, SHA-256 of the keys, settings. |
