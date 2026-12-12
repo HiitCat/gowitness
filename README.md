@@ -13,44 +13,44 @@
 <br>
 
 > [!IMPORTANT]
-> **Fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (based on v3.2.2) that adds authentication, API keys and an MCP server to the report server. Scanning works like upstream.
+> **Fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (v3.2.2) that adds a login, API keys and an MCP server to the report server. Scanning works like upstream.
 
 ## what this fork adds
 
-| | |
-|---|---|
-| **Login** | Single user, `gowitness` by default (`GOWITNESS_USER`). A random password is printed once in the logs on first start. |
-| **Settings tab** | Change the password, manage **API keys** (`gw_...`), turn API authentication off. |
-| **MCP tab** | MCP server on `/mcp` so that LLM clients (Claude, Cursor, VS Code...) can search results, see screenshots and scan URLs, CIDRs or nmap / Nessus exports. Disabled by default, each of the 10 tools can be turned on or off, separate **MCP keys** (`gwmcp_...`). See **[MCP.md](MCP.md)**. |
-| **Access** | The UI needs a login, `/api` and `/screenshots` an API key, `/mcp` an MCP key, sent as `X-API-Key` or `Authorization: Bearer`. `/swagger` stays public. |
-| **Hardening** | CSRF protection, `HttpOnly` / `SameSite=Strict` cookie (`Secure` over HTTPS), no `Access-Control-Allow-Origin: *`, keys cannot change settings. |
-| **Storage** | In the gowitness database: bcrypt password hash, SHA-256 of the keys, settings. |
+- **Login**: a single user, `gowitness`. A random password is printed once in the logs on first start.
+- **Settings tab**: change the password, manage API keys, turn API authentication off.
+- **MCP tab**: an [MCP](https://modelcontextprotocol.io) server on `/mcp`, so that an LLM can search the results, look at the screenshots and start scans (URLs, CIDRs, nmap or Nessus exports). It has its own keys and every tool can be turned off. See **[MCP.md](MCP.md)**.
+- **Hardening**: CSRF protection, no wildcard CORS, keys cannot change settings. The API docs (`/swagger`) stay public.
+
+<table>
+  <tr>
+    <td width="50%"><img src="images/fork-login.png" alt="Login page"><p align="center"><sub>Login</sub></p></td>
+    <td width="50%"><img src="images/fork-settings.png" alt="Settings tab with API keys and API authentication"><p align="center"><sub>Settings: API keys and API authentication</sub></p></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="images/fork-mcp.png" alt="MCP tab with the server switch and MCP keys"><p align="center"><sub>MCP: server switch and MCP keys</sub></p></td>
+    <td width="50%"><img src="images/fork-mcp-tools.png" alt="MCP tools that can be turned on or off"><p align="center"><sub>MCP: tools offered to the LLM</sub></p></td>
+  </tr>
+</table>
 
 ### quick start
 
-`go install github.com/sensepost/gowitness@latest` installs upstream, without these changes. Build this repository (Go 1.26+, Chrome or Chromium for scans):
+`go install github.com/sensepost/gowitness@latest` installs upstream, without these changes. Build this repository instead (Go 1.26+, Chrome or Chromium for scans):
 
 ```text
 git clone https://github.com/HiitCat/gowitness.git && cd gowitness
 go build -o gowitness .
-./gowitness report server
+./gowitness report server --host 0.0.0.0
 ```
 
-Sign in with the password from `generated a password, it is shown only once` in the output, then change it in **Settings**. By default the server listens on `127.0.0.1:7171`, use `--host 0.0.0.0` to reach it from the network.
+Sign in as `gowitness` with the password from the `generated a password` log line, then change it in **Settings**. Plain HTTP works, but prefer a TLS reverse proxy in front, and do not expose the server to the internet.
 
-Plain HTTP works, but the password, session and keys then cross the network in clear: prefer a TLS reverse proxy that sets `X-Forwarded-Proto: https`, so that the session cookie is marked `Secure`.
+### good to know
 
-```text
-curl -H "X-API-Key: gw_..." https://gowitness.example/api/statistics
-```
-
-### configuration and recovery
-
-- **Password from the environment**: `GOWITNESS_PASSWORD_HASH` (bcrypt, e.g. `htpasswd -nBC 12 "" | tr -d ':\n'`) takes precedence over the database, and the UI then refuses to change it.
-- **Lost password**: `sqlite3 gowitness.sqlite3 "delete from auth_users"`, then restart to get a new one in the logs. Keys are kept.
-- **API authentication left off**: `sqlite3 gowitness.sqlite3 "update auth_settings set api_auth = 1"`, then restart.
+- **Keys** go in `X-API-Key: <key>` or `Authorization: Bearer <key>`. API keys (`gw_...`) work on `/api` and `/screenshots`, MCP keys (`gwmcp_...`) only on `/mcp`.
+- **Lost password**: `sqlite3 gowitness.sqlite3 "delete from auth_users"`, then restart to get a new one in the logs.
+- **Password from the environment**: set `GOWITNESS_PASSWORD_HASH` to a bcrypt hash (`htpasswd -nBC 12 "" | tr -d ':\n'`). It wins over the database and the UI cannot change it.
 - **UI changes**: the UI is prebuilt in `web/ui/dist`. After a change in `web/ui/src`, run `npm ci && npm run build` in `web/ui` before `go build`.
-- **Limits**: sessions live in memory (a restart signs everyone out), and failed logins are slowed down but never locked out. Do not expose it to the internet.
 
 ## introduction
 
