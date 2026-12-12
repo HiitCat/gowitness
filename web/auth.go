@@ -291,9 +291,41 @@ func render(w http.ResponseWriter, status int, name string, data any) {
 	}
 }
 
+// flash is a notification shown once, at the bottom right of a page
+type flash struct {
+	Msg   string
+	Error bool
+}
+
+// doneFlashes are the notifications a redirect asks for with ?done=<code>.
+// Codes only: a link cannot make a page display text of its choice.
+var doneFlashes = map[string]string{
+	"signed-out":      "Signed out.",
+	"key-revoked":     "API key revoked.",
+	"mcp-key-revoked": "MCP key revoked.",
+	"api-auth-on":     "API authentication enabled.",
+	"api-auth-off":    "API authentication disabled: the API is now public.",
+	"mcp-on":          "MCP server enabled.",
+	"mcp-off":         "MCP server disabled.",
+}
+
+func flashFrom(r *http.Request) flash {
+	return flash{Msg: doneFlashes[r.URL.Query().Get("done")]}
+}
+
+// redirectDone redirects after an action, with its notification code
+func redirectDone(w http.ResponseWriter, r *http.Request, path, code, anchor string) {
+	http.Redirect(w, r, path+"?done="+code+anchor, http.StatusSeeOther)
+}
+
+type loginPage struct {
+	Error string
+	Flash flash
+}
+
 // LoginPage shows the login form
 func (a *Auth) LoginPage(w http.ResponseWriter, r *http.Request) {
-	render(w, http.StatusOK, "login", "")
+	render(w, http.StatusOK, "login", loginPage{Flash: flashFrom(r)})
 }
 
 // Login checks credentials and opens a session
@@ -306,7 +338,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 	passOK := a.checkPassword(r.PostFormValue("password"))
 	if !passOK || r.PostFormValue("username") != a.user {
 		time.Sleep(time.Second)
-		render(w, http.StatusUnauthorized, "login", "Invalid credentials")
+		render(w, http.StatusUnauthorized, "login", loginPage{Error: "Invalid credentials", Flash: flash{"Invalid credentials.", true}})
 		return
 	}
 
@@ -324,7 +356,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		Name: sessionCookie, Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode,
 	})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/?done=signed-in", http.StatusSeeOther) // the web UI shows the notification
 }
 
 // isHTTPS tells whether the browser reached us over HTTPS, directly or through
@@ -341,7 +373,7 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	redirectDone(w, r, "/login", "signed-out", "")
 }
 
 // keysBlock is the data of the "keys" template, shared by the API and MCP keys
@@ -357,8 +389,8 @@ type settingsPage struct {
 	EnvManaged bool
 	APIAuth    bool
 	Keys       keysBlock
-	Message    string // password form feedback
-	Error      string
+	Error      string // password form error
+	Flash      flash
 }
 
 func (a *Auth) renderSettings(w http.ResponseWriter, status int, page settingsPage) {
@@ -375,13 +407,15 @@ func (a *Auth) renderSettings(w http.ResponseWriter, status int, page settingsPa
 
 // Settings shows the account, API keys and API access settings
 func (a *Auth) Settings(w http.ResponseWriter, r *http.Request) {
-	a.renderSettings(w, http.StatusOK, settingsPage{})
+	a.renderSettings(w, http.StatusOK, settingsPage{Flash: flashFrom(r)})
 }
 
 // ChangePassword updates the stored password and closes the other sessions
 func (a *Auth) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	fail := func(status int, problem string) { a.renderSettings(w, status, settingsPage{Error: problem}) }
+	fail := func(status int, problem string) {
+		a.renderSettings(w, status, settingsPage{Error: problem, Flash: flash{problem, true}})
+	}
 
 	if a.envManaged {
 		fail(http.StatusConflict, "The password is managed by GOWITNESS_PASSWORD_HASH.")
@@ -414,7 +448,7 @@ func (a *Auth) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.mu.Unlock()
-		a.renderSettings(w, http.StatusOK, settingsPage{Message: "Password updated."})
+		a.renderSettings(w, http.StatusOK, settingsPage{Flash: flash{Msg: "Password updated. Your other sessions are signed out."}})
 	}
 }
 
@@ -427,7 +461,8 @@ func (a *Auth) CreateKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not save key", http.StatusInternalServerError)
 		return
 	}
-	a.renderSettings(w, http.StatusOK, settingsPage{Keys: keysBlock{NewKey: key}})
+	a.renderSettings(w, http.StatusOK, settingsPage{Keys: keysBlock{NewKey: key},
+		Flash: flash{Msg: "API key created. Copy it now, it will not be shown again."}})
 }
 
 // RevokeKey deletes an API key
@@ -438,7 +473,7 @@ func (a *Auth) RevokeKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not revoke key", http.StatusBadRequest)
 		return
 	}
-	http.Redirect(w, r, "/settings#keys", http.StatusSeeOther)
+	redirectDone(w, r, "/settings", "key-revoked", "#keys")
 }
 
 // SetAPIAuth turns authentication on the API on or off
@@ -460,5 +495,9 @@ func (a *Auth) SetAPIAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	a.apiAuth.Store(enabled)
 	log.Warn("API authentication changed", "enabled", enabled)
-	http.Redirect(w, r, "/settings#api", http.StatusSeeOther)
+	if enabled {
+		redirectDone(w, r, "/settings", "api-auth-on", "#api")
+	} else {
+		redirectDone(w, r, "/settings", "api-auth-off", "#api")
+	}
 }

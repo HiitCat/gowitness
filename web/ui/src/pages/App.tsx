@@ -1,9 +1,19 @@
 import Navigation from "@/components/navigation";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/toaster";
+import { toast } from "@/hooks/use-toast";
+import { useEffect } from "react";
 import { Outlet } from "react-router";
 
 const App = () => {
+  // the server redirects here with ?done=signed-in after a login
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("done") !== "signed-in") return;
+    toast({ description: "Signed in" });
+    window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+  }, []);
+
   return (
     <ThemeProvider defaultTheme="dark" storageKey="ui-theme">
       <div className="flex min-h-screen w-full flex-col">

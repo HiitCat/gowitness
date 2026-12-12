@@ -54,7 +54,9 @@ const submitImmediateAction = async ({ formData }: { formData: FormData; }) => {
   };
 
   try {
-    return await api.post('submitsingle', { url, options });
+    const result = await api.post('submitsingle', { url, options });
+    toast({ description: "Screenshot taken" });
+    return result;
   } catch (err) {
     toast({
       title: "Error",

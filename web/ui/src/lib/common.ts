@@ -1,8 +1,28 @@
 import { toast } from "@/hooks/use-toast";
 import * as apitypes from "@/lib/api/types";
 
+// navigator.clipboard only exists over HTTPS and on localhost: fall back to a hidden textarea
+const writeClipboard = (text: string): Promise<void> => {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  return new Promise((resolve, reject) => {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.append(area);
+    area.select();
+    try {
+      if (document.execCommand("copy")) resolve(); else reject(new Error("copy refused"));
+    } catch (err) {
+      reject(err);
+    } finally {
+      area.remove();
+    }
+  });
+};
+
 const copyToClipboard = (content: string, type: string) => {
-  navigator.clipboard.writeText(content).then(() => {
+  writeClipboard(content).then(() => {
     toast({
       description: `${type} copied to clipboard`,
     });

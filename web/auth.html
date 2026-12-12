@@ -57,6 +57,11 @@ h3{font-size:14px;font-weight:600}
 .badge.warn{color:hsl(38 92% 50%)}
 .badge.off{color:hsl(var(--destructive))}
 .stack{display:grid;gap:8px}
+#toasts{position:fixed;right:0;bottom:0;z-index:100;display:flex;flex-direction:column;gap:8px;padding:16px;width:min(420px,100%);pointer-events:none}
+.toast{pointer-events:auto;border:1px solid hsl(var(--border));background:hsl(var(--bg));color:hsl(var(--fg));border-radius:6px;padding:16px;font-weight:500;box-shadow:0 10px 15px -3px rgb(0 0 0/.25),0 4px 6px -4px rgb(0 0 0/.25);animation:toast-in .2s ease-out;transition:opacity .3s,transform .3s}
+.toast.error{background:hsl(var(--destructive));border-color:hsl(var(--destructive));color:#fff}
+.toast.out{opacity:0;transform:translateX(100%)}
+@keyframes toast-in{from{opacity:0;transform:translateY(100%)}}
 section{scroll-margin-top:16px}
 .between{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
 .between>.pill{flex-shrink:0}
@@ -67,6 +72,43 @@ section{scroll-margin-top:16px}
 </head>
 <body>{{end}}
 
+{{/* end of every page: notifications (toasts) and copy buttons. The argument is a flash. */}}
+{{define "foot"}}
+<div id="toasts" aria-live="polite"></div>
+<script>
+function gwToast(message, error) {
+  const t = document.createElement("div");
+  t.className = error ? "toast error" : "toast";
+  t.setAttribute("role", error ? "alert" : "status");
+  t.textContent = message;
+  document.getElementById("toasts").append(t);
+  setTimeout(() => t.classList.add("out"), 4000);
+  setTimeout(() => t.remove(), 4300);
+}
+// navigator.clipboard only exists over HTTPS and on localhost: fall back to a hidden textarea
+function gwCopy(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  return new Promise((resolve, reject) => {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.append(area);
+    area.select();
+    try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); } finally { area.remove(); }
+  });
+}
+for (const e of document.querySelectorAll(".origin")) e.textContent = location.origin;
+for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", () =>
+  gwCopy(document.getElementById(b.dataset.copy).textContent).then(
+    () => gwToast("Copied to clipboard."),
+    () => gwToast("Could not copy: select the text and copy it by hand.", true)));
+{{with .Msg}}gwToast({{.}}, {{$.Error}});{{end}}
+// drop ?done= from the address, so that a reload does not show the notification again
+if (new URLSearchParams(location.search).has("done")) history.replaceState(null, "", location.pathname + location.hash);
+</script>
+</body></html>{{end}}
+
 {{/* icons from lucide.dev, same set as the React app */}}
 {{define "logo"}}<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/></svg>{{end}}
 
@@ -75,13 +117,13 @@ section{scroll-margin-top:16px}
   <div class="brand">{{template "logo"}} gowitness, v3</div>
   <form class="card login" method="post" action="/login">
     <div><h1>Sign in</h1><p class="muted">Enter your credentials to continue.</p></div>
-    {{if .}}<p class="error" role="alert">{{.}}</p>{{end}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     <label>Username<input name="username" autocomplete="username" required autofocus></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <button>Sign in</button>
   </form>
 </div>
-</body></html>{{end}}
+{{template "foot" .Flash}}{{end}}
 
 {{/* the argument is the active tab: "settings" or "mcp" */}}
 {{define "header"}}<header>
@@ -100,8 +142,8 @@ section{scroll-margin-top:16px}
     {{if .NewKey}}
     <div style="display:grid;gap:8px">
       <p><b>Your new key.</b> <span class="muted">Copy it now, it will not be shown again.</span></p>
-      <div class="row"><code>{{.NewKey}}</code>
-        <button type="button" class="outline" onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent).then(()=>this.textContent='Copied')">Copy</button></div>
+      <div class="row"><code id="new-key">{{.NewKey}}</code>
+        <button type="button" class="outline" data-copy="new-key">Copy</button></div>
     </div>
     {{end}}
     <form class="row" method="post" action="{{.Action}}">
@@ -127,7 +169,6 @@ section{scroll-margin-top:16px}
     <p class="muted">The password is managed by the <b>GOWITNESS_PASSWORD_HASH</b> environment variable. Change it there and restart the server.</p>
     {{else}}
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
     <form method="post" action="/settings/password" style="display:grid;gap:16px">
       <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
       <label>New password<input name="new" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
@@ -157,12 +198,12 @@ section{scroll-margin-top:16px}
     {{end}}
   </section>
 </main>
-</body></html>{{end}}
+{{template "foot" .Flash}}{{end}}
 
 {{define "mcp"}}{{template "head" "MCP"}}
 {{template "header" "mcp"}}
 <main>
-  <div><h1>MCP server</h1><p class="muted">Let an LLM client (Claude, Cursor, VS Code...) use gowitness through the <a href="https://modelcontextprotocol.io" target="_blank" rel="noopener noreferrer"><u>Model Context Protocol</u></a>.</p></div>
+  <div><h1>MCP server</h1><p class="muted">Let an LLM client use gowitness through the <a href="https://modelcontextprotocol.io" target="_blank" rel="noopener noreferrer"><u>Model Context Protocol</u></a>.</p></div>
 
   <section id="server" class="card">
     <div class="between">
@@ -183,13 +224,10 @@ section{scroll-margin-top:16px}
   </section>
 
   <section id="connect" class="card">
-    <div><h2>Connect a client</h2><p class="muted">Replace <b>gwmcp_YOUR_KEY</b> with an MCP key. Full guide in MCP.md.</p></div>
+    <div><h2>Connect a client</h2><p class="muted">Give the endpoint and an MCP key to your client. For clients that only take a JSON configuration, use the one below (it needs Node.js) and replace <b>gwmcp_YOUR_KEY</b> with an MCP key.</p></div>
     <div class="stack"><h3>Endpoint</h3>
       <div class="row"><code id="endpoint"><span class="origin"></span>/mcp</code><button type="button" class="outline" data-copy="endpoint">Copy</button></div></div>
-    <div class="stack"><h3>Claude Code</h3>
-      <pre id="claude-code">claude mcp add --transport http gowitness <span class="origin"></span>/mcp --header "X-API-Key: gwmcp_YOUR_KEY"</pre>
-      <div><button type="button" class="outline" data-copy="claude-code">Copy</button></div></div>
-    <div class="stack"><h3>Claude Desktop, Cursor and other JSON configs</h3>
+    <div class="stack"><h3>JSON configuration</h3>
       <pre id="json-config">{
   "mcpServers": {
     "gowitness": {
@@ -204,7 +242,6 @@ section{scroll-margin-top:16px}
 
   <form id="tools" class="card" method="post" action="/settings/mcp/tools">
     <div><h2>Tools</h2><p class="muted">Only checked tools are offered to clients. Reconnect the client after a change.</p></div>
-    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
     <table>
       <tr><th></th><th>Tool</th><th>Description</th><th></th></tr>
       {{range .Tools}}<tr>
@@ -217,9 +254,4 @@ section{scroll-margin-top:16px}
     <div><button>Save tools</button></div>
   </form>
 </main>
-<script>
-for (const e of document.querySelectorAll(".origin")) e.textContent = location.origin;
-for (const b of document.querySelectorAll("[data-copy]")) b.onclick = () =>
-  navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(() => b.textContent = "Copied");
-</script>
-</body></html>{{end}}
+{{template "foot" .Flash}}{{end}}

@@ -333,16 +333,16 @@ type mcpPage struct {
 	APIAuth bool
 	Keys    keysBlock
 	Tools   []mcpToolView
-	Message string
+	Flash   flash
 }
 
 // Page shows the MCP tab
 func (m *MCP) Page(w http.ResponseWriter, r *http.Request) {
-	m.renderPage(w, "", "")
+	m.renderPage(w, flashFrom(r), "")
 }
 
-func (m *MCP) renderPage(w http.ResponseWriter, message, newKey string) {
-	page := mcpPage{Enabled: m.enabled.Load(), APIAuth: m.auth.apiAuth.Load(), Message: message}
+func (m *MCP) renderPage(w http.ResponseWriter, f flash, newKey string) {
+	page := mcpPage{Enabled: m.enabled.Load(), APIAuth: m.auth.apiAuth.Load(), Flash: f}
 	keys, err := m.auth.listKeys(scopeMCP)
 	if err != nil {
 		log.Error("could not read keys", "err", err)
@@ -388,7 +388,11 @@ func (m *MCP) SetState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Warn("MCP server changed", "enabled", enabled)
-	http.Redirect(w, r, "/settings/mcp", http.StatusSeeOther)
+	if enabled {
+		redirectDone(w, r, "/settings/mcp", "mcp-on", "")
+	} else {
+		redirectDone(w, r, "/settings/mcp", "mcp-off", "")
+	}
 }
 
 // SetTools saves which tools are offered to clients
@@ -418,7 +422,7 @@ func (m *MCP) SetTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Info("MCP tools changed", "enabled", strings.Join(checked, ","))
-	m.renderPage(w, "Tools saved. Reconnect your MCP client to refresh its tool list.", "")
+	m.renderPage(w, flash{Msg: "Tools saved. Reconnect your MCP clients to refresh their tool list."}, "")
 }
 
 // CreateKey creates an MCP key
@@ -430,7 +434,7 @@ func (m *MCP) CreateKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not save key", http.StatusInternalServerError)
 		return
 	}
-	m.renderPage(w, "", key)
+	m.renderPage(w, flash{Msg: "MCP key created. Copy it now, it will not be shown again."}, key)
 }
 
 // RevokeKey deletes an MCP key
@@ -441,5 +445,5 @@ func (m *MCP) RevokeKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not revoke key", http.StatusBadRequest)
 		return
 	}
-	http.Redirect(w, r, "/settings/mcp#keys", http.StatusSeeOther)
+	redirectDone(w, r, "/settings/mcp", "mcp-key-revoked", "#keys")
 }
