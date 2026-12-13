@@ -103,6 +103,7 @@ Tools carry the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `op
 - **Nessus**: the web servers found by the *Service Detection* plugin, the same filter as `gowitness scan nessus`.
 - Up to 4096 URLs per scan, duplicates removed. Unreachable targets are not stored, so `results_stored` can stay lower than `targets`.
 - Two scans run at once, each with its own Chrome. Up to 20 more wait in a queue (`queued` in `scan_status`), beyond that `start_scan` is refused until some are done. The queue is shared with the [integrations](INTEGRATIONS.md).
+- `scan_status` gives `progress`, the URLs handed to the browser so far. A scan cancelled from the **Activity** tab is `done` with `cancelled: true`.
 - Scans are tracked in memory: `scan_status` forgets them when the server restarts, their results stay in the database.
 
 ### labels

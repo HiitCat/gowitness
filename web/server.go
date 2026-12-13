@@ -109,14 +109,16 @@ func (s *Server) Run() {
 	apiRouter.Get("/results/technology", apih.TechnologyListHandler)
 
 	// scans started from the MCP server and from integrations
-	scanner, err := NewScanner(apih.DB, apih.DbURI, s.ScreenshotPath)
+	activity := NewActivity()
+	activity.add("info", "server", "gowitness started.")
+	scanner, err := NewScanner(apih.DB, apih.DbURI, s.ScreenshotPath, activity)
 	if err != nil {
 		log.Error("could not set up the scanner", "err", err)
 		return
 	}
 
 	// integration API, for integration keys only (see INTEGRATIONS.md)
-	integrations, err := NewIntegrations(apih.DB, auth, scanner)
+	integrations, err := NewIntegrations(apih.DB, auth, scanner, activity)
 	if err != nil {
 		log.Error("could not set up the integrations", "err", err)
 		return
@@ -153,6 +155,10 @@ func (s *Server) Run() {
 		r.Post("/mcp/tools", mcp.SetTools)
 		r.Post("/mcp/keys", mcp.CreateKey)
 		r.Post("/mcp/keys/revoke", mcp.RevokeKey)
+		activityPage := NewActivityPage(activity, scanner, integrations)
+		r.Get("/activity", activityPage.Page)
+		r.Get("/activity/state", activityPage.State)
+		r.Post("/activity/scans/{id}/cancel", activityPage.Cancel)
 		r.Get("/integrations", integrations.Page)
 		r.Post("/integrations", integrations.Create)
 		r.Get("/integrations/state", integrations.State)

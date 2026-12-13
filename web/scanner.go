@@ -46,7 +46,11 @@ const (
 // default nmap service names treated as web services
 var nmapWebServices = []string{"http", "https", "http-proxy", "http-alt", "https-alt", "http-mgmt", "ssl/http", "ssl/https"}
 
-var errQueueFull = fmt.Errorf("%d scans are already waiting: try again when some are done", maxQueuedScans)
+var (
+	errQueueFull   = fmt.Errorf("%d scans are already waiting: try again when some are done", maxQueuedScans)
+	errUnknownScan = errors.New("unknown scan")
+	errScanDone    = errors.New("the scan is already done")
+)
 
 // ---- database models
 
@@ -383,6 +387,7 @@ type Scanner struct {
 	dbURI          string
 	screenshotPath string
 	slots          chan struct{} // one per running scan
+	activity       *Activity
 
 	dbwOnce sync.Once // database writer shared by the scans
 	dbw     *writers.DbWriter
@@ -393,12 +398,12 @@ type Scanner struct {
 }
 
 // NewScanner prepares the tables of the scanner
-func NewScanner(db *gorm.DB, dbURI, screenshotPath string) (*Scanner, error) {
+func NewScanner(db *gorm.DB, dbURI, screenshotPath string, activity *Activity) (*Scanner, error) {
 	if err := db.AutoMigrate(&scanTarget{}, &resultLabel{}); err != nil {
 		return nil, err
 	}
 	return &Scanner{
-		db: db, dbURI: dbURI, screenshotPath: screenshotPath,
+		db: db, dbURI: dbURI, screenshotPath: screenshotPath, activity: activity,
 		slots: make(chan struct{}, maxRunningScans),
 	}, nil
 }
@@ -414,6 +419,11 @@ type scanJob struct {
 	Started  time.Time
 	Finished time.Time
 	Stored   []uint
+
+	Dispatched int           // targets handed to Chrome so far
+	Cancelled  bool          // stopped before its end
+	Failure    string        // why the scan could not run
+	cancel     chan struct{} // closed to stop the scan
 }
 
 type scanView struct {
@@ -428,6 +438,9 @@ type scanView struct {
 	StartedAt   string `json:"started_at,omitempty"`
 	FinishedAt  string `json:"finished_at,omitempty"`
 	DurationSec int    `json:"duration_seconds"`
+	Progress    int    `json:"progress"` // targets handed to the browser so far
+	Cancelled   bool   `json:"cancelled,omitempty"`
+	Error       string `json:"error,omitempty"`
 	ResultIDs   []uint `json:"result_ids,omitempty"`
 }
 
@@ -437,6 +450,10 @@ func (j *scanJob) view(withIDs bool) scanView {
 	v := scanView{
 		ScanID: j.ID, Status: "queued", Source: j.Source, Label: j.Label, Sources: j.Sources,
 		Targets: j.Targets, Stored: len(j.Stored), QueuedAt: j.Queued.Format(time.RFC3339),
+		Progress: j.Dispatched, Cancelled: j.Cancelled, Error: j.Failure,
+	}
+	if !j.Finished.IsZero() && j.Started.IsZero() { // cancelled while waiting
+		v.Status, v.FinishedAt = "done", j.Finished.Format(time.RFC3339)
 	}
 	if !j.Started.IsZero() {
 		end := time.Now()
@@ -609,8 +626,10 @@ func (w *captureWriter) Write(r *models.Result) error {
 	return nil
 }
 
-// run feeds the targets to a new runner and blocks until the scan ends
-func run(opts *runner.Options, targets []string, outputs []writers.Writer) error {
+// run feeds the targets to a new runner and blocks until the scan ends.
+// Closing cancel stops feeding: the pages already open finish. dispatched,
+// if set, is called with the number of targets handed out so far.
+func run(opts *runner.Options, targets []string, outputs []writers.Writer, cancel <-chan struct{}, dispatched func(int)) error {
 	logger := slog.New(log.Logger)
 	drv, err := driver.NewChromedp(logger, *opts)
 	if err != nil {
@@ -622,10 +641,17 @@ func run(opts *runner.Options, targets []string, outputs []writers.Writer) error
 		return fmt.Errorf("could not start the scan: %w", err)
 	}
 	go func() {
-		for _, t := range targets {
-			r.Targets <- t
+		defer close(r.Targets)
+		for i, t := range targets {
+			select {
+			case r.Targets <- t:
+				if dispatched != nil {
+					dispatched(i + 1)
+				}
+			case <-cancel:
+				return
+			}
 		}
-		close(r.Targets)
 	}()
 	r.Run()
 	r.Close()
@@ -649,7 +675,7 @@ func (s *Scanner) Start(targets []string, sources string, o *scanOptions, source
 
 	job := &scanJob{
 		ID: randomHex(4), Source: source, Label: label, Sources: sources,
-		Targets: len(targets), Queued: time.Now(),
+		Targets: len(targets), Queued: time.Now(), cancel: make(chan struct{}),
 	}
 	s.mu.Lock()
 	queued := 0
@@ -675,26 +701,102 @@ func (s *Scanner) Start(targets []string, sources string, o *scanOptions, source
 
 	// recorded now, so that the targets of a waiting scan are not sent again
 	s.recordAttempts(targets, source)
+	s.activity.add("info", source, "Scan %s queued: %d URL(s)%s.", job.ID, len(targets), labelled(label))
 
 	go func() {
-		s.slots <- struct{}{} // wait for a free slot
+		select {
+		case s.slots <- struct{}{}: // a free slot
+		case <-job.cancel:
+			job.mu.Lock()
+			job.Finished = time.Now()
+			job.mu.Unlock()
+			s.forgetAttempts(targets)
+			s.activity.add("warn", source, "Scan %s cancelled before it started.", job.ID)
+			return
+		}
 		defer func() { <-s.slots }()
 
 		job.mu.Lock()
 		job.Started = time.Now()
 		job.mu.Unlock()
 		log.Info("scan started", "scan", job.ID, "source", source, "label", label, "targets", len(targets))
+		s.activity.add("info", source, "Scan %s started: %d URL(s)%s.", job.ID, len(targets), labelled(label))
 
-		if err := run(opts, targets, []writers.Writer{db, jobWriter{s, job}}); err != nil {
-			log.Error("scan failed", "scan", job.ID, "err", err)
-		}
+		err := run(opts, targets, []writers.Writer{db, jobWriter{s, job}}, job.cancel, func(n int) {
+			job.mu.Lock()
+			job.Dispatched = n
+			job.mu.Unlock()
+		})
 		job.mu.Lock()
 		job.Finished = time.Now()
-		stored := len(job.Stored)
+		stored, dispatched, cancelled := len(job.Stored), job.Dispatched, job.Cancelled
+		took := short(job.Finished.Sub(job.Started))
+		if err != nil {
+			job.Failure = err.Error()
+		}
 		job.mu.Unlock()
-		log.Info("scan finished", "scan", job.ID, "source", source, "targets", len(targets), "stored", stored)
+
+		switch {
+		case err != nil:
+			log.Error("scan failed", "scan", job.ID, "err", err)
+			s.forgetAttempts(targets)
+			s.activity.add("error", source, "Scan %s failed: %v.", job.ID, err)
+		case cancelled:
+			log.Info("scan cancelled", "scan", job.ID, "source", source, "dispatched", dispatched, "stored", stored)
+			s.forgetAttempts(targets[dispatched:])
+			s.activity.add("warn", source, "Scan %s cancelled after %d of %d URL(s), %d stored, in %s.",
+				job.ID, dispatched, len(targets), stored, took)
+		default:
+			log.Info("scan finished", "scan", job.ID, "source", source, "targets", len(targets), "stored", stored)
+			s.activity.add("info", source, "Scan %s done: %d of %d URL(s) answered and stored, in %s.",
+				job.ID, stored, len(targets), took)
+		}
 	}()
 	return job, nil
+}
+
+func labelled(label string) string {
+	if label == "" {
+		return ""
+	}
+	return ", label " + label
+}
+
+// Cancel stops a scan: a waiting one never starts, a running one stops
+// handing out URLs and ends once its open pages are done
+func (s *Scanner) Cancel(id string) error {
+	j := s.Job(id)
+	if j == nil {
+		return errUnknownScan
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	switch {
+	case !j.Finished.IsZero():
+		return errScanDone
+	case !j.Cancelled:
+		j.Cancelled = true
+		close(j.cancel)
+	}
+	return nil
+}
+
+// forgetAttempts drops the attempts of targets that were never captured, so
+// that a cancelled or failed scan does not hide them from the integrations
+func (s *Scanner) forgetAttempts(targets []string) {
+	hashes := make([]string, len(targets))
+	for i, t := range targets {
+		hashes[i] = urlHash(t)
+	}
+	for chunk := range slices.Chunk(hashes, 400) {
+		err := withRetry(func() error {
+			return s.db.Where("url_hash IN ? AND result_id = 0", chunk).Delete(&scanTarget{}).Error
+		})
+		if err != nil {
+			log.Warn("could not forget scan targets", "err", err)
+			return
+		}
+	}
 }
 
 // Capture screenshots one URL and waits for it. With save, the result is
@@ -724,7 +826,7 @@ func (s *Scanner) Capture(target string, o *scanOptions, save bool, source, labe
 		opts.Scan.ScreenshotSkipSave = true
 	}
 
-	if err := run(opts, []string{target}, outputs); err != nil {
+	if err := run(opts, []string{target}, outputs, nil, nil); err != nil {
 		return nil, err
 	}
 	if len(out.results) == 0 {

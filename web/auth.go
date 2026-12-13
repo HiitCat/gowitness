@@ -337,6 +337,8 @@ var doneFlashes = map[string]string{
 	"integration-deleted":    "Integration deleted. Its key no longer works, the results it brought stay.",
 	"sync-requested":         "Sync requested: the integration starts it within seconds.",
 	"sync-requested-offline": "Sync requested: the integration is offline, it starts the sync when it reconnects.",
+	"scan-cancelled":         "Scan cancelled: it hands out no more URLs, the pages already open finish.",
+	"scan-already-done":      "This scan was already done.",
 }
 
 func flashFrom(r *http.Request) flash {

@@ -21,6 +21,7 @@
 - **Settings tab**: change the password, manage API keys, turn API authentication off.
 - **MCP tab**: an [MCP](https://modelcontextprotocol.io) server on `/mcp`, so that an LLM can search the results, look at the screenshots and start scans (URLs, CIDRs, nmap or Nessus exports). It has its own keys and every tool can be turned off. See **[MCP.md](MCP.md)**.
 - **Integrations tab**: services that feed gowitness on their own, each with its own key, its state shown live and a **Sync now** button. For example **[gowitness-redamon-integration](https://github.com/HiitCat/gowitness-redamon-integration)** captures the web services that [RedAmon](https://www.redamon.org) finds. See **[INTEGRATIONS.md](INTEGRATIONS.md)**.
+- **Activity tab**: live view of what the server does: scans running and waiting with their progress and time left (and a button to cancel them), the state of the integrations, and a journal of scans and syncs since the server started.
 - **Labels**: scans from the MCP server and from integrations tag their results (an engagement, a project), to filter them later.
 - **Hardening**: CSRF protection, no wildcard CORS, keys cannot change settings. The API docs (`/swagger`) stay public.
 

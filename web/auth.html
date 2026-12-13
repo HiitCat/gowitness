@@ -75,6 +75,24 @@ section{scroll-margin-top:16px}
 .stats b{font-size:16px;font-weight:600}
 .stats span{font-size:12px}
 [hidden]{display:none!important}
+main.wide{max-width:1100px}
+.small{font-size:12px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.scan{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid hsl(var(--border))}
+.scan:last-child{border-bottom:0}
+.scan .badge{margin-left:0}
+.bar{height:6px;background:hsl(var(--muted));border-radius:3px;overflow:hidden}
+.bar>i{display:block;height:100%;background:hsl(142 70% 45%);transition:width .5s}
+.scan.done .bar>i{background:hsl(var(--muted-fg))}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{height:28px;padding:0 10px;font-size:12px;background:transparent;color:hsl(var(--muted-fg));border-color:hsl(var(--border))}
+.chips button.on{background:hsl(var(--muted));color:hsl(var(--fg))}
+.journal{list-style:none;display:grid;max-height:560px;overflow:auto}
+.journal li{display:grid;grid-template-columns:auto auto 1fr;gap:10px;align-items:baseline;padding:6px 0;border-bottom:1px solid hsl(var(--border));overflow-wrap:anywhere}
+.journal li:last-child{border-bottom:0}
+.journal time{color:hsl(var(--muted-fg));font-size:12px;white-space:nowrap}
+.journal .warn span:last-child{color:hsl(38 92% 50%)}
+.journal .error span:last-child{color:hsl(var(--destructive))}
 </style>
 </head>
 <body>{{end}}
@@ -135,7 +153,7 @@ if (new URLSearchParams(location.search).has("done")) history.replaceState(null,
 </div>
 {{template "foot" .Flash}}{{end}}
 
-{{/* the argument is the active tab: "settings", "mcp" or "integrations" */}}
+{{/* the argument is the active tab: "settings", "mcp", "integrations" or "activity" */}}
 {{define "header"}}<header>
   <a class="brand" href="/">{{template "logo"}} gowitness, v3</a>
   <a class="nav" href="/"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg> Dashboard</a>
@@ -144,6 +162,7 @@ if (new URLSearchParams(location.search).has("done")) history.replaceState(null,
   <a class="nav" href="/submit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7M16 5h6M19 2v6"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg> New Probe</a>
   <a class="nav{{if eq . "mcp"}} active{{end}}" href="/settings/mcp"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg> MCP</a>
   <a class="nav{{if eq . "integrations"}} active{{end}}" href="/settings/integrations"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg> Integrations</a>
+  <a class="nav{{if eq . "activity"}} active{{end}}" href="/settings/activity"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg> Activity</a>
   <a class="nav{{if eq . "settings"}} active{{end}}" href="/settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings</a>
   <form class="spacer" method="post" action="/logout"><button class="outline">Logout</button></form>
 </header>{{end}}
@@ -350,6 +369,188 @@ GOWITNESS_KEY={{.NewKey}}</pre>
   const timer = setInterval(async () => {
     if (!document.hidden && !(await refresh())) clearInterval(timer);
   }, 5000);
+})();
+</script>
+{{template "foot" .Flash}}{{end}}
+
+
+{{define "activity"}}{{template "head" "Activity"}}
+{{template "header" "activity"}}
+<main class="wide">
+  <div class="between">
+    <div><h1>Activity</h1><p class="muted">What gowitness is doing: the scans running and waiting, the integrations and what they report. Refreshed every 3 seconds. The journal starts at the last server start<span id="since"></span>.</p></div>
+    <span class="pill" id="live">Connecting</span>
+  </div>
+  <div class="stats" id="summary"></div>
+  <section class="card">
+    <div class="between"><h2>Scans</h2><span class="muted small" id="scan-note"></span></div>
+    <div id="scans"><p class="muted">Loading…</p></div>
+  </section>
+  <section class="card">
+    <h2>Integrations</h2>
+    <div id="integrations"><p class="muted">Loading…</p></div>
+  </section>
+  <section class="card">
+    <div class="between"><h2>Journal</h2><div class="chips" id="filters"></div></div>
+    <ol class="journal" id="events"></ol>
+  </section>
+</main>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  function dur(sec) {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return sec + " s";
+    if (sec < 3600) return Math.round(sec / 60) + " min";
+    return Math.floor(sec / 3600) + " h " + String(Math.round(sec % 3600 / 60)).padStart(2, "0");
+  }
+  const num = n => n.toLocaleString();
+  function clock(iso) {
+    const d = new Date(iso);
+    const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString() + " " + t;
+  }
+
+  let filter = "all", state = null;
+  $("scans").addEventListener("submit", e => {
+    if (!confirm(e.target.dataset.confirm)) e.preventDefault();
+  });
+
+  function tile(value, label) {
+    const d = el("div");
+    d.append(el("b", "", value), el("span", "muted", label));
+    return d;
+  }
+
+  function scanItem(s, rank, now) {
+    const status = s.error ? ["Failed", "off"] : s.cancelled ? ["Cancelled", "warn"] :
+      s.status === "running" ? ["Running", "on"] : s.status === "queued" ? ["Waiting #" + rank, ""] : ["Done", ""];
+    const item = el("div", "scan" + (s.status === "done" ? " done" : ""));
+    const head = el("div", "between");
+    const left = el("div", "stack");
+    const title = el("div", "row wrap");
+    title.append(el("b", "mono", s.scan_id), el("span", "badge", s.source));
+    if (s.label) title.append(el("span", "badge", s.label));
+    left.append(title, el("div", "muted small", s.sources + " · queued at " + clock(s.queued_at)));
+    const right = el("div", "row");
+    right.append(el("span", ("pill " + status[1]).trim(), status[0]));
+    if (s.status !== "done") {
+      const f = el("form");
+      f.method = "post";
+      f.action = "/settings/activity/scans/" + encodeURIComponent(s.scan_id) + "/cancel";
+      f.dataset.confirm = s.status === "running"
+        ? "Cancel scan " + s.scan_id + "? It hands out no more URLs, the pages already open finish."
+        : "Cancel scan " + s.scan_id + "? It will not start.";
+      f.append(el("button", "danger", "Cancel"));
+      right.append(f);
+    }
+    head.append(left, right);
+    item.append(head);
+
+    const done = s.status === "done" ? (s.cancelled || s.error ? s.progress : s.targets) : s.progress;
+    const pct = s.targets ? Math.min(100, done * 100 / s.targets) : 0;
+    const bar = el("div", "bar"), fill = el("i");
+    fill.style.width = pct.toFixed(1) + "%";
+    bar.append(fill);
+    const parts = [num(done) + " / " + num(s.targets) + " URL(s)", num(s.results_stored) + " stored"];
+    if (s.status === "running") {
+      const elapsed = (now - new Date(s.started_at)) / 1000;
+      parts.push("running for " + dur(elapsed));
+      if (s.progress >= 3 && elapsed > 10 && s.progress < s.targets)
+        parts.push("about " + dur((s.targets - s.progress) * elapsed / s.progress) + " left");
+    } else if (s.status === "done") {
+      parts.push(s.started_at ? "took " + dur(s.duration_seconds) : "never started");
+      parts.push("ended at " + clock(s.finished_at));
+    }
+    if (s.status !== "queued") item.append(bar);
+    item.append(el("div", "muted small", parts.join(" · ")));
+    if (s.error) item.append(el("div", "error small", s.error));
+    return item;
+  }
+
+  function render() {
+    const s = state, now = new Date(s.now);
+    $("since").textContent = ", " + clock(s.since);
+    $("summary").replaceChildren(
+      tile(s.running + " / " + s.limits.scans_running_at_once, "scans running"),
+      tile(String(s.queued), "scans waiting"),
+      tile(num(s.urls_left), "URLs left to capture"),
+      tile(s.integrations_online + " / " + s.integrations.length, "integrations online"));
+    $("scan-note").textContent = s.limits.scans_running_at_once + " run at once, up to " + s.limits.scans_waiting + " wait";
+
+    const scans = $("scans");
+    if (!s.scans.length) scans.replaceChildren(el("p", "muted", "No scan since the server started."));
+    else {
+      let rank = 0;
+      scans.replaceChildren(...s.scans.map(x => scanItem(x, x.status === "queued" ? ++rank : 0, now)));
+    }
+
+    const ints = $("integrations");
+    if (!s.integrations.length) {
+      const p = el("p", "muted", "No integration. ");
+      const a = el("a", "", "Add one");
+      a.href = "/settings/integrations";
+      a.style.textDecoration = "underline";
+      p.append(a);
+      ints.replaceChildren(p);
+    } else ints.replaceChildren(...s.integrations.map(i => {
+      const item = el("div", "scan");
+      const head = el("div", "between"), left = el("div");
+      left.append(el("b", "", i.name), el("div", "muted small", i.details));
+      head.append(left, el("span", ("pill " + i.pill_class).trim(), i.status_label));
+      item.append(head);
+      if (i.message) item.append(el("div", i.status === "error" ? "error" : "", i.message));
+      return item;
+    }));
+
+    const sources = [...new Set(s.events.map(e => e.source))].sort();
+    const chips = [["all", "All"], ["problems", "Problems"], ...sources.map(x => [x, x])];
+    if (!chips.some(c => c[0] === filter)) filter = "all";
+    $("filters").replaceChildren(...chips.map(([key, label]) => {
+      const b = el("button", key === filter ? "on" : "", label);
+      b.type = "button";
+      b.onclick = () => { filter = key; render(); };
+      return b;
+    }));
+    const shown = s.events.filter(e => filter === "all" || (filter === "problems" ? e.level !== "info" : e.source === filter));
+    $("events").replaceChildren(...(shown.length ? shown.map(e => {
+      const li = el("li", e.level);
+      const t = el("time", "", clock(e.time));
+      t.dateTime = e.time;
+      li.append(t, el("span", "badge", e.source), el("span", "", e.message));
+      return li;
+    }) : [el("li", "muted", "Nothing yet.")]));
+  }
+
+  async function refresh() {
+    const live = $("live");
+    try {
+      const res = await fetch("/settings/activity/state", { cache: "no-store" });
+      if (!res.ok || !(res.headers.get("Content-Type") || "").includes("json")) {
+        live.textContent = "Signed out";
+        live.className = "pill off";
+        return false;
+      }
+      state = await res.json();
+      live.textContent = "Live";
+      live.className = "pill on";
+      render();
+    } catch (e) {
+      live.textContent = "Server unreachable";
+      live.className = "pill warn";
+    }
+    return true;
+  }
+  refresh();
+  const timer = setInterval(async () => {
+    if (!document.hidden && !(await refresh())) clearInterval(timer);
+  }, 3000);
 })();
 </script>
 {{template "foot" .Flash}}{{end}}

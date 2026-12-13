@@ -63,20 +63,21 @@ func (in *integration) source() string { return "integration:" + in.Name }
 
 // Integrations serves the integration API and the Integrations tab
 type Integrations struct {
-	db      *gorm.DB
-	auth    *Auth
-	scanner *Scanner
+	db       *gorm.DB
+	auth     *Auth
+	scanner  *Scanner
+	activity *Activity
 
 	mu   sync.Mutex
 	wake map[uint]chan struct{} // closed to wake the waiting long polls of an integration
 }
 
 // NewIntegrations prepares the integrations table
-func NewIntegrations(db *gorm.DB, auth *Auth, scanner *Scanner) (*Integrations, error) {
+func NewIntegrations(db *gorm.DB, auth *Auth, scanner *Scanner, activity *Activity) (*Integrations, error) {
 	if err := db.AutoMigrate(&integration{}); err != nil {
 		return nil, err
 	}
-	return &Integrations{db: db, auth: auth, scanner: scanner, wake: map[uint]chan struct{}{}}, nil
+	return &Integrations{db: db, auth: auth, scanner: scanner, activity: activity, wake: map[uint]chan struct{}{}}, nil
 }
 
 func (i *Integrations) wakeChan(id uint) chan struct{} {
@@ -171,6 +172,9 @@ func (i *Integrations) RequireIntegration(next http.Handler) http.Handler {
 		if in.ID == 0 {
 			writeError(w, http.StatusUnauthorized, "unauthorized: send an integration key (gwint_...) as X-API-Key or Authorization: Bearer")
 			return
+		}
+		if !in.online() { // never seen, offline or stopped until now
+			i.activity.add("info", in.source(), "Connected.")
 		}
 		now := time.Now()
 		if err := withRetry(func() error {
@@ -269,7 +273,34 @@ func (i *Integrations) ReportStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not store the status")
 		return
 	}
+	i.journal(in, report)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// journal records a status report that says something new
+func (i *Integrations) journal(in *integration, report statusReport) {
+	if report.State == in.State && report.Message == in.Message {
+		return
+	}
+	level := "info"
+	switch report.State {
+	case "error":
+		level = "error"
+	case "stopped":
+		level = "warn"
+	}
+	msg := report.Message
+	if msg == "" {
+		msg = "no message"
+	}
+	switch report.State {
+	case "syncing":
+		i.activity.add(level, in.source(), "Sync started: %s", msg)
+	case "starting", "stopped":
+		i.activity.add(level, in.source(), "%s: %s", strings.ToUpper(report.State[:1])+report.State[1:], msg)
+	default:
+		i.activity.add(level, in.source(), "%s", msg)
+	}
 }
 
 // Wait holds the request until a sync is requested in the Integrations tab,
@@ -590,6 +621,7 @@ func (i *Integrations) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Info("integration created", "integration", name)
+	i.activity.add("info", "integration:"+name, "Integration created.")
 	i.render(w, http.StatusOK, integrationsPage{NewKey: key, NewKeyFor: name,
 		Flash: flash{Msg: "Integration created. Copy its key now, it will not be shown again."}})
 }
@@ -622,6 +654,7 @@ func (i *Integrations) Sync(w http.ResponseWriter, r *http.Request) {
 	}
 	i.signal(in.ID)
 	log.Info("integration sync requested", "integration", in.Name)
+	i.activity.add("info", in.source(), "Sync now requested.")
 	if in.online() {
 		redirectDone(w, r, "/settings/integrations", "sync-requested", "")
 	} else {
@@ -647,6 +680,7 @@ func (i *Integrations) RegenerateKey(w http.ResponseWriter, r *http.Request) {
 	i.auth.deleteKey(in.KeyID)
 	i.signal(in.ID) // its waiting long poll ends, the next request is refused
 	log.Info("integration key replaced", "integration", in.Name)
+	i.activity.add("warn", in.source(), "Key replaced, the old one no longer works.")
 	i.render(w, http.StatusOK, integrationsPage{NewKey: key, NewKeyFor: in.Name,
 		Flash: flash{Msg: "New key created, the old one no longer works. Copy it now, it will not be shown again."}})
 }
@@ -664,5 +698,6 @@ func (i *Integrations) Delete(w http.ResponseWriter, r *http.Request) {
 	i.auth.deleteKey(in.KeyID)
 	i.signal(in.ID)
 	log.Info("integration deleted", "integration", in.Name)
+	i.activity.add("warn", in.source(), "Integration deleted.")
 	redirectDone(w, r, "/settings/integrations", "integration-deleted", "")
 }

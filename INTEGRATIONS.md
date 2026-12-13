@@ -38,7 +38,7 @@ Integrations are services that feed gowitness on their own: they find web servic
 - **New key**: the old key stops working at once, and a waiting long poll is released. Put the new key in the configuration of the integration and restart it.
 - **Delete**: the key stops working at once. The results that the integration brought stay, with their label.
 
-The card refreshes itself every 5 seconds. The message and the counters come from the integration and are shown as plain text.
+The card refreshes itself every 5 seconds. The **Activity** tab shows the scans of every integration with their progress, and a journal of what each integration reported. The message and the counters come from the integration and are shown as plain text.
 
 ## API
 
@@ -158,7 +158,7 @@ The recent scans of this integration, newest first: `{"scans": [...]}`, each as 
 
 ### `GET /api/integrations/self/scans/{scan_id}`
 
-One scan, with `started_at`, `finished_at` and the ids of its stored results (`result_ids`, the first 500). `results_stored` can stay below `targets`: unreachable targets are not stored.
+One scan, with `started_at`, `finished_at` and the ids of its stored results (`result_ids`, the first 500). `results_stored` can stay below `targets`: unreachable targets are not stored. `progress` counts the URLs handed to the browser so far. A scan cancelled from the **Activity** tab is `done` with `cancelled: true`, and the URLs it never reached are forgotten: `filter` lists them as new again.
 
 ## writing an integration
 
