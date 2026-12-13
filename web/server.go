@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 
@@ -171,7 +172,10 @@ func (s *Server) Run() {
 	r.Mount("/screenshots", http.StripPrefix("/screenshots/", http.FileServer(http.Dir(s.ScreenshotPath))))
 
 	// swagger documentation
-	r.Get("/swagger/*", httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json")))
+	r.Get("/swagger/*", swaggerHandler())
+	r.Get("/swagger", func(w http.ResponseWriter, r *http.Request) { // also /swagger/, cleaned
+		http.Redirect(w, r, "/swagger/index.html", http.StatusMovedPermanently)
+	})
 
 	// the spa
 	r.Handle("/*", SpaHandler())
@@ -179,5 +183,24 @@ func (s *Server) Run() {
 	log.Info("starting web server", "host", s.Host, "port", s.Port)
 	if err := http.ListenAndServe(s.Host+":"+strconv.Itoa(s.Port), r); err != nil {
 		log.Error("server listen error", "err", err)
+	}
+}
+
+// swaggerHandler serves the API documentation. http-swagger takes the path
+// prefix of its files from the first request it gets, once: a first request
+// to a deeper path (/swagger/a/b, from a scanner for example) makes every file
+// answer 404 until the server restarts. It gets a clean address instead, without
+// the query string, which it would take as part of the file name.
+func swaggerHandler() http.HandlerFunc {
+	h := httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json"))
+	return func(w http.ResponseWriter, r *http.Request) {
+		file := ""
+		if rest := chi.URLParam(r, "*"); rest != "" {
+			file = path.Base("/" + rest)
+		}
+		clean := r.Clone(r.Context())
+		clean.URL.Path, clean.URL.RawPath, clean.URL.RawQuery = "/swagger/"+file, "", ""
+		clean.RequestURI = clean.URL.RequestURI()
+		h(w, clean)
 	}
 }
