@@ -6,26 +6,18 @@ import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis, ResponsiveContainer }
 import { useNavigate } from "react-router";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
 import * as apitypes from "@/lib/api/types";
+import { otherClass, statusClasses, statusClassOf } from "@/lib/status";
 import { getData } from "./data";
 
 const chartConfig = {
   count: { label: "Results" },
 } satisfies ChartConfig;
 
-// one color per class of status code
-const statusClasses = [
-  { min: 200, max: 299, label: "2xx success", color: "hsl(142 70% 45%)" },
-  { min: 300, max: 399, label: "3xx redirect", color: "hsl(217 91% 60%)" },
-  { min: 400, max: 499, label: "4xx client error", color: "hsl(38 92% 50%)" },
-  { min: 500, max: 599, label: "5xx server error", color: "hsl(0 84% 60%)" },
-];
-const otherClass = { label: "other", color: "hsl(240 5% 55%)" };
-const statusClass = (code: number) => statusClasses.find(c => code >= c.min && code <= c.max) ?? otherClass;
 
 const StatusTooltip = ({ active, payload }: { active?: boolean; payload?: { payload: { code: number; count: number } }[] }) => {
   if (!active || !payload?.length) return null;
   const { code, count } = payload[0].payload;
-  const cls = statusClass(code);
+  const cls = statusClassOf(code);
   return (
     <div className="rounded-lg border bg-background px-3 py-2 text-xs shadow-xl">
       <div className="flex items-center gap-2 font-medium">
@@ -98,12 +90,22 @@ export default function DashboardPage() {
         <CardContent>
           <ChartContainer config={chartConfig} className="aspect-auto h-[350px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stats?.response_code_stats ?? []}>
+              <BarChart
+                data={stats?.response_code_stats ?? []}
+                className="cursor-pointer"
+                // the whole column is clickable, not only the bar: small counts give tiny bars
+                onClick={(state) => {
+                  const i = Number(state?.activeTooltipIndex);
+                  const code = stats?.response_code_stats?.[i]?.code;
+                  if (Number.isInteger(i) && code !== undefined) navigate(`/gallery?status=${code}`);
+                }}
+              >
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="code"
                   tickLine={false}
                   axisLine={false}
+                  interval={0}
                 />
                 <YAxis
                   tickLine={false}
@@ -112,14 +114,9 @@ export default function DashboardPage() {
                   tickFormatter={(value: number) => value.toLocaleString()}
                 />
                 <ChartTooltip cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} content={<StatusTooltip />} />
-                <Bar
-                  dataKey="count"
-                  radius={[4, 4, 0, 0]}
-                  className="cursor-pointer"
-                  onClick={(entry: { payload?: { code: number } }) => entry?.payload && navigate(`/gallery?status=${entry.payload.code}`)}
-                >
+                <Bar dataKey="count" radius={[4, 4, 0, 0]} minPointSize={3}>
                   {(stats?.response_code_stats ?? []).map(s => (
-                    <Cell key={s.code} fill={statusClass(s.code).color} />
+                    <Cell key={s.code} fill={statusClassOf(s.code).color} />
                   ))}
                 </Bar>
               </BarChart>
@@ -127,7 +124,7 @@ export default function DashboardPage() {
           </ChartContainer>
           <div className="mt-4 flex flex-wrap justify-center gap-4 text-xs text-muted-foreground">
             {[...statusClasses, otherClass]
-              .filter(c => (stats?.response_code_stats ?? []).some(s => statusClass(s.code) === c))
+              .filter(c => (stats?.response_code_stats ?? []).some(s => statusClassOf(s.code) === c))
               .map(c => (
                 <div key={c.label} className="flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-sm" style={{ background: c.color }} />

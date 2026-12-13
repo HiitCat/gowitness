@@ -3,9 +3,17 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/toaster";
 import { toast } from "@/hooks/use-toast";
 import { useEffect } from "react";
-import { Outlet } from "react-router";
+import { Outlet, useLocation, useSearchParams } from "react-router";
 
 const App = () => {
+  // back to the top on another tab, and on another page of a list
+  const { pathname } = useLocation();
+  const [searchParams] = useSearchParams();
+  const page = searchParams.get("page");
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [pathname, page]);
+
   // the server redirects here with ?done=signed-in after a login
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -30,6 +38,7 @@ const App = () => {
             </a>
             {" "}|
             Made with ♥ by <a href="https://github.com/leonjza" target="_blank" rel="noopener noreferrer" className="underline">@leonjza</a>
+            {" "}| Forked by <a href="https://github.com/HiitCat/gowitness" target="_blank" rel="noopener noreferrer" className="underline">@HiitCat</a>
           </p>
         </footer>
       </div>

@@ -5,13 +5,14 @@ import { Link, useSearchParams } from "react-router";
 import { WideSkeleton } from "@/components/loading";
 import { Badge } from "@/components/ui/badge";
 import {
-  AlertOctagonIcon, BanIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, ExternalLinkIcon,
-  FilterIcon, GroupIcon, ShieldCheckIcon, XIcon
+  CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, ExternalLinkIcon,
+  FilterIcon, GroupIcon, XIcon
 } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
+import { statusClasses } from "@/lib/status";
 import { formatDistanceToNow, format } from 'date-fns';
 import { cn } from "@/lib/utils";
 import * as api from "@/lib/api/api";
@@ -28,6 +29,7 @@ const GalleryPage = () => {
   const [technology, setTechnology] = useState<apitypes.technologylist>();
   const [totalPages, setTotalPages] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [codeStats, setCodeStats] = useState<{ code: number; count: number }[]>([]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   // pagination
@@ -36,12 +38,17 @@ const GalleryPage = () => {
   //filters
   const technologyFilter = searchParams.get("technologies") || "";
   const statusFilter = searchParams.get("status") || "";
+  const selectedCodes = statusFilter.split(",").filter(Boolean);
   // toggles
   const perceptionGroup = searchParams.get("perception") === "true";
   const showFailed = searchParams.get("failed") !== "false"; // Default to true
 
   useEffect(() => {
     getWappalyzerData(setWappalyzer, setTechnology);
+    // the status codes found in the results, for the status menus
+    api.get('statistics')
+      .then(s => setCodeStats(s.response_code_stats ?? []))
+      .catch(() => setCodeStats([]));
   }, []);
 
   useEffect(() => {
@@ -104,19 +111,13 @@ const GalleryPage = () => {
     });
   };
 
-  const handleStatusFilter = (status: string) => {
+  // turns status codes on or off in the filter, in one update
+  const setStatusCodes = (codes: string[], on: boolean) => {
     setSearchParams(prev => {
-      const currentStatus = prev.get("status")?.split(",").filter(Boolean) || [];
-
-      if (currentStatus.includes(status)) {
-        const updatedStatus = currentStatus.filter(s => s !== status);
-        prev.set("status", updatedStatus.join(","));
-      } else {
-        currentStatus.push(status);
-        prev.set("status", currentStatus.join(","));
-      }
+      const current = new Set(prev.get("status")?.split(",").filter(Boolean) || []);
+      codes.forEach(c => on ? current.add(c) : current.delete(c));
+      prev.set("status", [...current].join(","));
       prev.set("page", "1");
-
       return prev;
     });
   };
@@ -310,27 +311,58 @@ const GalleryPage = () => {
               </Command>
             </PopoverContent>
           </Popover>
-          <Button
-            variant={statusFilter.includes("200") ? "secondary" : "outline"}
-            onClick={() => handleStatusFilter("200")}
-          >
-            <ShieldCheckIcon className="mr-2 h-4 w-4" />
-            200
-          </Button>
-          <Button
-            variant={statusFilter.includes("403") ? "secondary" : "outline"}
-            onClick={() => handleStatusFilter("403")}
-          >
-            <BanIcon className="mr-2 h-4 w-4" />
-            403
-          </Button>
-          <Button
-            variant={statusFilter.includes("500") ? "secondary" : "outline"}
-            onClick={() => handleStatusFilter("500")}
-          >
-            <AlertOctagonIcon className="mr-2 h-4 w-4" />
-            500
-          </Button>
+          {/* one menu per class of status code, with only the codes found in the results */}
+          {statusClasses.map(cls => {
+            const codes = codeStats.filter(s => s.code >= cls.min && s.code <= cls.max);
+            if (!codes.length) return null;
+            const chosen = codes.filter(s => selectedCodes.includes(String(s.code)));
+            const all = chosen.length === codes.length;
+            return (
+              <Popover key={cls.key}>
+                <PopoverTrigger asChild>
+                  <Button variant={chosen.length ? "secondary" : "outline"} data-status-class={cls.key}>
+                    <span className="mr-2 h-2.5 w-2.5 rounded-sm" style={{ background: cls.color }} />
+                    {cls.key}
+                    {chosen.length > 0 && (
+                      <span className="ml-1.5 text-muted-foreground">
+                        {chosen.length === 1 ? chosen[0].code : `${chosen.length} codes`}
+                      </span>
+                    )}
+                    <ChevronDownIcon className="ml-2 h-4 w-4 opacity-60" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-[220px] p-0" align="start">
+                  <Command>
+                    <CommandList>
+                      <CommandGroup heading={cls.label}>
+                        {codes.map(s => {
+                          const on = selectedCodes.includes(String(s.code));
+                          return (
+                            <CommandItem key={s.code} value={String(s.code)} onSelect={() => setStatusCodes([String(s.code)], !on)}>
+                              <CheckIcon className={cn("mr-2 h-4 w-4", on ? "opacity-100" : "opacity-0")} />
+                              <span className="font-mono">{s.code}</span>
+                              <span className="ml-auto text-xs text-muted-foreground">{s.count.toLocaleString()}</span>
+                            </CommandItem>
+                          );
+                        })}
+                      </CommandGroup>
+                      {codes.length > 1 && (
+                        <>
+                          <CommandSeparator />
+                          <CommandGroup>
+                            <CommandItem value={`all-${cls.key}`} onSelect={() => setStatusCodes(codes.map(s => String(s.code)), !all)}>
+                              <CheckIcon className="mr-2 h-4 w-4 opacity-0" />
+                              {all ? `Clear ${cls.key}` : `All ${cls.key}`}
+                            </CommandItem>
+                          </CommandGroup>
+                        </>
+                      )}
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+            );
+          })}
           <Button
             variant={perceptionGroup ? "secondary" : "outline"}
             onClick={handleGroupBySimilar}

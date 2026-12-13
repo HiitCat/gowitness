@@ -9,6 +9,7 @@ import (
 
 	"github.com/sensepost/gowitness/pkg/log"
 	"github.com/sensepost/gowitness/pkg/models"
+	"gorm.io/gorm"
 )
 
 type galleryResponse struct {
@@ -98,27 +99,28 @@ func (h *ApiHandler) GalleryHandler(w http.ResponseWriter, r *http.Request) {
 		showFailed = true
 	}
 
+	// the filters, for the page and for the total count
+	filtered := func() *gorm.DB {
+		q := h.DB.Model(&models.Result{})
+		if len(statusCodes) > 0 {
+			q = q.Where("response_code IN ?", statusCodes)
+		}
+		if len(technologies) > 0 {
+			q = q.Where("id in (?)", h.DB.Model(&models.Technology{}).
+				Select("result_id").Distinct("result_id").
+				Where("value IN (?)", technologies))
+		}
+		if !showFailed {
+			q = q.Where("failed = ?", false)
+		}
+		return q
+	}
+
 	// query the db
 	var queryResults []*models.Result
-	query := h.DB.Model(&models.Result{}).Limit(results.Limit).
-		Offset(offset).Preload("Technologies")
-
+	query := filtered().Limit(results.Limit).Offset(offset).Preload("Technologies")
 	if perceptionSort {
-		query.Order("perception_hash_group_id DESC")
-	}
-
-	if len(statusCodes) > 0 {
-		query.Where("response_code IN ?", statusCodes)
-	}
-
-	if len(technologies) > 0 {
-		query.Where("id in (?)", h.DB.Model(&models.Technology{}).
-			Select("result_id").Distinct("result_id").
-			Where("value IN (?)", technologies))
-	}
-
-	if !showFailed {
-		query.Where("failed = ?", showFailed)
+		query = query.Order("perception_hash_group_id DESC")
 	}
 
 	// run the query
@@ -148,7 +150,8 @@ func (h *ApiHandler) GalleryHandler(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if err := h.DB.Model(&models.Result{}).Count(&results.TotalCount).Error; err != nil {
+	// count what the filters select, not the whole table: the pages follow the filters
+	if err := filtered().Count(&results.TotalCount).Error; err != nil {
 		log.Error("could not count total results", "err", err)
 		return
 	}
