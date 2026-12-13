@@ -33,10 +33,13 @@ const (
 	maxFormBytes  = 4096
 )
 
-// viaSession marks requests authenticated with a session cookie (not an API key)
+// request context keys: viaSession marks a session cookie (true), keyIDCtx the id of the key used (uint)
 type ctxKey int
 
-const viaSession ctxKey = 0
+const (
+	viaSession ctxKey = iota
+	keyIDCtx
+)
 
 // authUser stores the password hash of the single user (table auth_users)
 type authUser struct {
@@ -44,20 +47,22 @@ type authUser struct {
 	PasswordHash string
 }
 
-// key scopes: an API key only works on the REST API, an MCP key only on /mcp
+// key scopes: an API key only works on the REST API, an MCP key only on /mcp,
+// an integration key only on /api/integrations/self
 const (
-	scopeAPI = "api"
-	scopeMCP = "mcp"
+	scopeAPI         = "api"
+	scopeMCP         = "mcp"
+	scopeIntegration = "integration"
 )
 
-var keyPrefix = map[string]string{scopeAPI: "gw_", scopeMCP: "gwmcp_"}
+var keyPrefix = map[string]string{scopeAPI: "gw_", scopeMCP: "gwmcp_", scopeIntegration: "gwint_"}
 
 // apiKey stores the SHA-256 of a key, never the key itself
 type apiKey struct {
 	ID        uint `gorm:"primaryKey"`
 	Name      string
 	Hash      string `gorm:"uniqueIndex;size:64"`
-	Scope     string `gorm:"size:8;default:api;index"` // keys created before scopes are API keys
+	Scope     string `gorm:"size:16;default:api;index"` // keys created before scopes are API keys
 	CreatedAt time.Time
 }
 
@@ -72,9 +77,10 @@ type authSettings struct {
 var (
 	// publicPaths never need authentication
 	publicPaths = []string{"/login", "/favico.ico", "/swagger"}
-	// restPaths accept API keys, /mcp accepts MCP keys
-	restPaths = []string{"/api", "/screenshots"}
-	mcpPaths  = []string{"/mcp"}
+	// restPaths accept API keys, /mcp accepts MCP keys, the integration API integration keys
+	restPaths        = []string{"/api", "/screenshots"}
+	mcpPaths         = []string{"/mcp"}
+	integrationPaths = []string{"/api/integrations/self"}
 	// apiPaths are public when API authentication is turned off
 	apiPaths = append(append([]string{}, restPaths...), mcpPaths...)
 )
@@ -82,6 +88,8 @@ var (
 // keyScope is the scope of the keys accepted on p, "" when keys are not accepted
 func keyScope(p string) string {
 	switch {
+	case under(p, integrationPaths): // below /api, so checked first
+		return scopeIntegration
 	case under(p, restPaths):
 		return scopeAPI
 	case under(p, mcpPaths):
@@ -205,13 +213,14 @@ func apiKeyFrom(r *http.Request) string {
 	return ""
 }
 
-func (a *Auth) validKey(k, scope string) bool {
+// lookupKey returns the id of a valid key of this scope
+func (a *Auth) lookupKey(k, scope string) (uint, bool) {
 	if k == "" || scope == "" {
-		return false
+		return 0, false
 	}
-	var found int64
-	err := a.db.Model(&apiKey{}).Where("hash = ? AND scope = ?", hashKey(k), scope).Count(&found).Error
-	return err == nil && found == 1
+	var key apiKey
+	err := a.db.Where("hash = ? AND scope = ?", hashKey(k), scope).Limit(1).Find(&key).Error
+	return key.ID, err == nil && key.ID != 0
 }
 
 func (a *Auth) listKeys(scope string) ([]apiKey, error) {
@@ -220,11 +229,19 @@ func (a *Auth) listKeys(scope string) ([]apiKey, error) {
 	return keys, err
 }
 
-// createKey returns the new key; only its hash is stored
-func (a *Auth) createKey(scope, name string) (string, error) {
+// createKey returns the new key and its id; only its hash is stored
+func (a *Auth) createKey(scope, name string) (string, uint, error) {
 	key := keyPrefix[scope] + randomHex(32)
-	err := a.db.Create(&apiKey{Name: name, Hash: hashKey(key), Scope: scope}).Error
-	return key, err
+	row := apiKey{Name: name, Hash: hashKey(key), Scope: scope}
+	err := a.db.Create(&row).Error
+	return key, row.ID, err
+}
+
+// deleteKey removes a key by id, whatever its scope
+func (a *Auth) deleteKey(id uint) {
+	if err := a.db.Delete(&apiKey{}, id).Error; err != nil {
+		log.Error("could not delete a key", "key", id, "err", err)
+	}
 }
 
 func (a *Auth) revokeKey(scope, rawID string) error {
@@ -249,13 +266,22 @@ func (a *Auth) validSession(r *http.Request) bool {
 func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := path.Clean("/" + r.URL.Path) // the router cleans the path too, check the same one
-		switch {
-		case under(p, publicPaths):
+		scope := keyScope(p)
+		if under(p, publicPaths) {
 			next.ServeHTTP(w, r)
-		case a.validSession(r):
+			return
+		}
+		if a.validSession(r) {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), viaSession, true)))
-		case a.validKey(apiKeyFrom(r), keyScope(p)):
-			next.ServeHTTP(w, r)
+			return
+		}
+		if id, ok := a.lookupKey(apiKeyFrom(r), scope); ok {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyIDCtx, id)))
+			return
+		}
+		switch {
+		case scope == scopeIntegration: // an integration is known by its key only, never public
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		case !a.apiAuth.Load() && under(p, apiPaths):
 			next.ServeHTTP(w, r)
 		case under(p, apiPaths):
@@ -307,6 +333,10 @@ var doneFlashes = map[string]string{
 	"api-auth-off":    "API authentication disabled: the API is now public.",
 	"mcp-on":          "MCP server enabled.",
 	"mcp-off":         "MCP server disabled.",
+
+	"integration-deleted":    "Integration deleted. Its key no longer works, the results it brought stay.",
+	"sync-requested":         "Sync requested: the integration starts it within seconds.",
+	"sync-requested-offline": "Sync requested: the integration is offline, it starts the sync when it reconnects.",
 }
 
 func flashFrom(r *http.Request) flash {
@@ -455,7 +485,7 @@ func (a *Auth) ChangePassword(w http.ResponseWriter, r *http.Request) {
 // CreateKey creates an API key
 func (a *Auth) CreateKey(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	key, err := a.createKey(scopeAPI, r.PostFormValue("name"))
+	key, _, err := a.createKey(scopeAPI, r.PostFormValue("name"))
 	if err != nil {
 		log.Error("could not save key", "err", err)
 		http.Error(w, "could not save key", http.StatusInternalServerError)

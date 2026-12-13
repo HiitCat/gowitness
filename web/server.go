@@ -32,6 +32,19 @@ func NewServer(host string, port int, dburi string, screenshotpath string) *Serv
 	}
 }
 
+// requestLogger logs every request except the long polls of the integrations,
+// which would add a line per minute and per integration
+func requestLogger(next http.Handler) http.Handler {
+	logged := middleware.Logger(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/integrations/self/wait" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		logged.ServeHTTP(w, r)
+	})
+}
+
 // isJSON sets the Content-Type header to application/json
 func isJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +70,7 @@ func (s *Server) Run() {
 	// get the router ready
 	r := chi.NewRouter()
 
-	r.Use(middleware.Logger)
+	r.Use(requestLogger)
 	r.Use(middleware.CleanPath)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
@@ -94,10 +107,34 @@ func (s *Server) Run() {
 	apiRouter.Get("/results/detail/{id}", apih.DetailHandler)
 	apiRouter.Post("/results/delete", apih.DeleteResultHandler)
 	apiRouter.Get("/results/technology", apih.TechnologyListHandler)
+
+	// scans started from the MCP server and from integrations
+	scanner, err := NewScanner(apih.DB, apih.DbURI, s.ScreenshotPath)
+	if err != nil {
+		log.Error("could not set up the scanner", "err", err)
+		return
+	}
+
+	// integration API, for integration keys only (see INTEGRATIONS.md)
+	integrations, err := NewIntegrations(apih.DB, auth, scanner)
+	if err != nil {
+		log.Error("could not set up the integrations", "err", err)
+		return
+	}
+	apiRouter.Route("/integrations/self", func(r chi.Router) {
+		r.Use(integrations.RequireIntegration)
+		r.Get("/", integrations.Whoami)
+		r.Post("/status", integrations.ReportStatus)
+		r.Get("/wait", integrations.Wait)
+		r.Post("/filter", integrations.Filter)
+		r.Get("/scans", integrations.ListScans)
+		r.Post("/scans", integrations.StartScan)
+		r.Get("/scans/{id}", integrations.ScanStatus)
+	})
 	r.Mount("/api", apiRouter)
 
 	// MCP server, it calls the api router in process
-	mcp, err := NewMCP(apih.DB, apih.DbURI, apiRouter, s.ScreenshotPath, auth)
+	mcp, err := NewMCP(apih.DB, apiRouter, s.ScreenshotPath, auth, scanner)
 	if err != nil {
 		log.Error("could not set up the MCP server", "err", err)
 		return
@@ -116,6 +153,12 @@ func (s *Server) Run() {
 		r.Post("/mcp/tools", mcp.SetTools)
 		r.Post("/mcp/keys", mcp.CreateKey)
 		r.Post("/mcp/keys/revoke", mcp.RevokeKey)
+		r.Get("/integrations", integrations.Page)
+		r.Post("/integrations", integrations.Create)
+		r.Get("/integrations/state", integrations.State)
+		r.Post("/integrations/{id}/sync", integrations.Sync)
+		r.Post("/integrations/{id}/key", integrations.RegenerateKey)
+		r.Post("/integrations/{id}/delete", integrations.Delete)
 	})
 
 	// screenshot files

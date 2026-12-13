@@ -196,6 +196,7 @@ type resultView struct {
 	PerceptionHash        string        `json:"perception_hash,omitempty"`
 	PerceptionHashGroupID uint          `json:"perception_hash_group_id,omitempty"`
 	Technologies          []string      `json:"technologies"`
+	Labels                []string      `json:"labels,omitempty"`
 	Headers               []string      `json:"headers"`
 	Cookies               []cookieView  `json:"cookies"`
 	TLS                   *tlsView      `json:"tls,omitempty"`
@@ -385,6 +386,7 @@ type listRow struct {
 	ProbedAt        string   `json:"probed_at"`
 	PerceptionGroup uint     `json:"perception_group,omitempty"`
 	Technologies    []string `json:"technologies"`
+	Labels          []string `json:"labels,omitempty"`
 }
 
 var mcpTools = []mcpTool{
@@ -393,7 +395,8 @@ var mcpTools = []mcpTool{
 		Title: "Get statistics",
 		Description: "Overview of the gowitness database and server: number of results (and failed ones), " +
 			"first and last capture time, results per HTTP status code, number of headers, network and console logs, " +
-			"database size, gowitness version, running scans and scan limits. Start here to see what is available.",
+			"database size, the labels with their number of results, gowitness version, running and queued scans, " +
+			"and scan limits. Start here to see what is available.",
 		Summary:  "Database and server overview: counts, status codes, dates, running scans.",
 		Input:    object(props{}),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
@@ -418,19 +421,18 @@ var mcpTools = []mcpTool{
 				stats["last_capture"] = last.ProbedAt.Format(time.RFC3339)
 			}
 
-			running := 0
-			m.jobsMu.Lock()
-			for _, j := range m.jobs {
-				if j.view(false).Status == "running" {
-					running++
-				}
+			queued, running := m.scanner.Active()
+			labels, err := m.scanner.Labels(50)
+			if err != nil {
+				return nil, err
 			}
-			m.jobsMu.Unlock()
 			stats["gowitness_version"] = version.Version
 			stats["scans_running"] = running
+			stats["scans_queued"] = queued
+			stats["labels"] = labels
 			stats["limits"] = map[string]any{
 				"max_urls_per_scan": maxScanTargets, "largest_cidr_ipv4": fmt.Sprintf("/%d", 32-maxCIDRBits),
-				"max_parallel_pages": maxScanThreads,
+				"max_parallel_pages": maxScanThreads, "scans_running_at_once": maxRunningScans,
 			}
 			return jsonResult(stats)
 		},
@@ -440,7 +442,7 @@ var mcpTools = []mcpTool{
 		Title: "List results",
 		Description: "List captured results, newest first: id, URL, final URL after redirects, HTTP status code, page title, " +
 			"technologies, capture time, and the failure reason for failed captures. " +
-			"Filter by status codes, technologies (exact names from list_technologies) or failure. " +
+			"Filter by label (see get_statistics), status codes, technologies (exact names from list_technologies) or failure. " +
 			"group_by_perception orders visually similar pages next to each other (same perception_group). " +
 			"For text search use search_results. total is the number of results matching the filters.",
 		Summary: "Browse results, newest first, filtered by status code, technology or failure.",
@@ -450,6 +452,7 @@ var mcpTools = []mcpTool{
 			"status_codes":        array("Only these HTTP status codes, e.g. [200, 401, 403].", map[string]any{"type": "integer"}),
 			"technologies":        array("Only results using one of these technologies, exact names from list_technologies.", map[string]any{"type": "string"}),
 			"failed":              map[string]any{"type": "boolean", "description": "true: only failed captures, false: only successful ones. Omit for both."},
+			"label":               str("Only results stored with this label, e.g. a project or an engagement (see get_statistics)."),
 			"group_by_perception": boolean("Order by perception group, so that visually similar pages are next to each other.", false),
 		}),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
@@ -460,6 +463,7 @@ var mcpTools = []mcpTool{
 				StatusCodes  []int    `json:"status_codes"`
 				Technologies []string `json:"technologies"`
 				Failed       *bool    `json:"failed"`
+				Label        string   `json:"label"`
 				Perception   bool     `json:"group_by_perception"`
 			}
 			if err := decode(args, &a); err != nil {
@@ -476,6 +480,9 @@ var mcpTools = []mcpTool{
 				}
 				if a.Failed != nil {
 					q = q.Where("failed = ?", *a.Failed)
+				}
+				if a.Label != "" {
+					q = q.Where("id IN (?)", m.db.Model(&resultLabel{}).Select("result_id").Where("label = ?", a.Label))
 				}
 				return q
 			}
@@ -495,6 +502,14 @@ var mcpTools = []mcpTool{
 				return nil, err
 			}
 
+			ids := make([]uint, len(found))
+			for n, r := range found {
+				ids[n] = r.ID
+			}
+			labels, err := m.scanner.LabelsOf(ids)
+			if err != nil {
+				return nil, err
+			}
 			rows := []listRow{}
 			for _, r := range found {
 				row := listRow{
@@ -508,6 +523,7 @@ var mcpTools = []mcpTool{
 				for _, t := range r.Technologies {
 					row.Technologies = append(row.Technologies, t.Value)
 				}
+				row.Labels = labels[r.ID]
 				rows = append(rows, row)
 			}
 			return jsonResult(map[string]any{"page": page, "limit": limit, "total": total, "returned": len(rows), "results": rows})
@@ -564,7 +580,7 @@ var mcpTools = []mcpTool{
 	{
 		Name:  "get_result",
 		Title: "Get result details",
-		Description: "Everything gowitness recorded for one result: URL and final URL, status, title, technologies, " +
+		Description: "Everything gowitness recorded for one result: URL and final URL, status, title, technologies, labels, " +
 			"response headers, cookies, TLS certificate (issuer, subject, SANs, validity), perception hash. " +
 			"The HTML body, the network requests and the console messages are large: they are only included on request.",
 		Summary: "Full details of a result: headers, cookies, TLS, technologies, optional HTML and logs.",
@@ -596,10 +612,16 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return nil, err
 			}
-			return jsonResult(view(r, viewOptions{
+			v := view(r, viewOptions{
 				HTML: a.HTML, HTMLMax: clamp(a.HTMLMax, 20000, 200000),
 				Network: a.Network, Console: a.Console, MaxLogItems: clamp(a.MaxItems, 100, maxLogEntries),
-			}))
+			})
+			labels, err := m.scanner.LabelsOf([]uint{r.ID})
+			if err != nil {
+				return nil, err
+			}
+			v.Labels = labels[r.ID]
+			return jsonResult(v)
 		},
 	},
 	{
@@ -671,6 +693,7 @@ var mcpTools = []mcpTool{
 		Input: object(props{
 			"url":                str("Full URL, with http:// or https://."),
 			"save":               boolean("Store the result in the database, like a scan result.", false),
+			"label":              str("With save: label of the stored result, e.g. a project or an engagement."),
 			"include_screenshot": boolean("Return the screenshot as an image.", true),
 			"max_width":          integer("Scale the image down to this width in pixels. 0 keeps the original size.", 0, 8000, defaultImageWidth),
 			"options":            browserOptions(false),
@@ -680,6 +703,7 @@ var mcpTools = []mcpTool{
 			a := struct {
 				URL        string       `json:"url"`
 				Save       bool         `json:"save"`
+				Label      string       `json:"label"`
 				Screenshot *bool        `json:"include_screenshot"`
 				MaxWidth   int          `json:"max_width"`
 				Options    *scanOptions `json:"options"`
@@ -693,7 +717,7 @@ var mcpTools = []mcpTool{
 			if a.Options != nil {
 				a.Options.Threads = 0
 			}
-			r, err := m.capture(a.URL, a.Options, a.Save)
+			r, err := m.scanner.Capture(a.URL, a.Options, a.Save, "mcp", a.Label)
 			if err != nil {
 				return nil, err
 			}
@@ -736,6 +760,8 @@ var mcpTools = []mcpTool{
 			"or every open port with nmap_all_ports\n" +
 			"- nessus_xml: the content of a .nessus export; web services found by Service Detection are used\n" +
 			fmt.Sprintf("Up to %d URLs per scan, duplicates removed. ", maxScanTargets) +
+			"A label (e.g. the engagement name) tags the stored results, for list_results. " +
+			fmt.Sprintf("At most %d scans run at once, the others wait in a queue. ", maxRunningScans) +
 			"Returns a scan_id at once: follow it with scan_status, then use the result ids with get_result or get_screenshot. " +
 			"Unreachable targets are not stored. The requests come from the gowitness server.",
 		Summary: "Scan URLs, CIDRs, an nmap or a Nessus export in the background. The server browses the targets.",
@@ -747,12 +773,14 @@ var mcpTools = []mcpTool{
 			"nmap_all_ports": boolean("Use every open port of the nmap report, not only the ones nmap identified as web services.", false),
 			"nessus_xml":     str("Content of a .nessus export."),
 			"hostnames":      boolean("Also probe the hostnames found in the nmap or Nessus export (virtual hosts).", false),
+			"label":          str("Label of the stored results, e.g. the engagement or project name."),
 			"options":        browserOptions(true),
 		}),
 		OpenWorld: true, DefaultOn: true,
 		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
 			var a struct {
 				scanSources
+				Label   string       `json:"label"`
 				Options *scanOptions `json:"options"`
 			}
 			if err := decode(args, &a); err != nil {
@@ -762,12 +790,12 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return nil, err
 			}
-			job, err := m.startScan(targets, sources, a.Options)
+			job, err := m.scanner.Start(targets, sources, a.Options, "mcp", a.Label)
 			if err != nil {
 				return nil, err
 			}
 			return jsonResult(map[string]any{
-				"scan_id": job.ID, "targets": len(targets), "sources": sources,
+				"scan_id": job.ID, "status": job.view(false).Status, "targets": len(targets), "sources": sources,
 				"targets_preview": targets[:min(len(targets), 20)],
 				"next":            "The scan runs in the background: call scan_status with this scan_id until status is done.",
 			})
@@ -776,11 +804,12 @@ var mcpTools = []mcpTool{
 	{
 		Name:  "scan_status",
 		Title: "Scan status",
-		Description: "Follow scans started with start_scan: status (running or done), number of targets, results stored so far, " +
-			"duration, and with a scan_id the ids of the stored results (use them with get_result or get_screenshot). " +
-			"results_stored can stay lower than targets: unreachable targets are not stored. " +
-			"Without scan_id, lists the recent scans. Scans are tracked in memory: the list is empty after a server restart.",
-		Summary:  "Progress and result ids of the scans started with start_scan.",
+		Description: "Follow the scans: status (queued, running or done), who started it (mcp or an integration), label, " +
+			"number of targets, results stored so far, duration, and with a scan_id the ids of the stored results " +
+			"(use them with get_result or get_screenshot). results_stored can stay lower than targets: unreachable targets " +
+			"are not stored. Without scan_id, lists the recent scans, including the ones started by integrations. " +
+			"Scans are tracked in memory: the list is empty after a server restart.",
+		Summary:  "Progress and result ids of the scans, including the ones started by integrations.",
 		Input:    object(props{"scan_id": str("Scan id returned by start_scan. Omit to list the recent scans.")}),
 		ReadOnly: true, Idempotent: true, DefaultOn: true,
 		Run: func(ctx context.Context, m *MCP, args json.RawMessage) (*mcpResult, error) {
@@ -790,21 +819,15 @@ var mcpTools = []mcpTool{
 			if err := decode(args, &a); err != nil {
 				return nil, err
 			}
-			m.jobsMu.Lock()
-			jobs := append([]*scanJob{}, m.jobs...)
-			m.jobsMu.Unlock()
-
 			if a.ScanID == "" {
 				scans := []scanView{}
-				for i := len(jobs) - 1; i >= 0; i-- {
-					scans = append(scans, jobs[i].view(false))
+				for _, j := range m.scanner.Jobs() {
+					scans = append(scans, j.view(false))
 				}
 				return jsonResult(map[string]any{"scans": scans})
 			}
-			for _, j := range jobs {
-				if j.ID == a.ScanID {
-					return jsonResult(j.view(true))
-				}
+			if j := m.scanner.Job(a.ScanID); j != nil {
+				return jsonResult(j.view(true))
 			}
 			return nil, fmt.Errorf("unknown scan_id %q (scans are kept in memory, the list is lost when the server restarts)", a.ScanID)
 		},
@@ -838,6 +861,7 @@ var mcpTools = []mcpTool{
 			if _, err := m.callAPI(ctx, http.MethodPost, "/results/delete", map[string]int{"id": a.ID}); err != nil {
 				return nil, err
 			}
+			m.db.Where("result_id = ?", a.ID).Delete(&resultLabel{})
 			return textResult(fmt.Sprintf("Result %d deleted.", a.ID)), nil
 		},
 	},

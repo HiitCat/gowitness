@@ -70,27 +70,27 @@ Node based clients (`mcp-remote`, most desktop apps) refuse a self-signed certif
 
 | tool | what it does | default |
 |---|---|---|
-| `get_statistics` | Database and server overview: results (and failed ones), first and last capture, results per HTTP status code, logs, size, version, running scans, scan limits. | on |
-| `list_results` | Results newest first, filtered by status codes, technologies or failure, with pagination. Can group visually similar pages. | on |
+| `get_statistics` | Database and server overview: results (and failed ones), first and last capture, results per HTTP status code, logs, size, labels, version, running and waiting scans, scan limits. | on |
+| `list_results` | Results newest first, filtered by label, status codes, technologies or failure, with pagination. Can group visually similar pages. | on |
 | `search_results` | Search with the web UI syntax: free text, `title:`, `body:`, `tech:`, `header:`, `p:` (perception hash). | on |
-| `get_result` | Everything recorded for a result: URLs, status, title, technologies, headers, cookies, TLS certificate, perception hash. HTML body, network requests and console messages on request. | on |
+| `get_result` | Everything recorded for a result: URLs, status, title, technologies, labels, headers, cookies, TLS certificate, perception hash. HTML body, network requests and console messages on request. | on |
 | `get_screenshot` | The screenshot of a result, returned as an image the LLM can see. | on |
 | `list_technologies` | All technologies detected across the results. | on |
-| `screenshot_url` | Capture one URL now and return its details and screenshot. Stored only with `save`. | on |
-| `start_scan` | Scan in the background: URLs, CIDRs with ports, an nmap XML report or a Nessus export. Returns a `scan_id`. | on |
-| `scan_status` | Progress of the scans (running or done, results stored) and the ids of their results. | on |
+| `screenshot_url` | Capture one URL now and return its details and screenshot. Stored only with `save`, with an optional label. | on |
+| `start_scan` | Scan in the background: URLs, CIDRs with ports, an nmap XML report or a Nessus export, with an optional label. Returns a `scan_id`. | on |
+| `scan_status` | Progress of the scans (waiting, running or done, results stored) and the ids of their results, including the scans of [integrations](INTEGRATIONS.md). | on |
 | `delete_result` | Permanently delete a result. | **off** |
 
 Tools carry the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`...), so clients can ask for confirmation before a tool that browses URLs or deletes data. Every argument is described in the tool's input schema.
 
 ### arguments
 
-- **`list_results`**: `page` (from 1), `limit` (1 to 100, default 25), `status_codes` (e.g. `[200, 401]`), `technologies` (exact names from `list_technologies`), `failed` (`true` only failed captures, `false` only successful ones, omitted both), `group_by_perception`.
+- **`list_results`**: `page` (from 1), `limit` (1 to 100, default 25), `status_codes` (e.g. `[200, 401]`), `technologies` (exact names from `list_technologies`), `failed` (`true` only failed captures, `false` only successful ones, omitted both), `label`, `group_by_perception`.
 - **`search_results`**: `query` (required), `limit` (1 to 500, default 50). Quote values with spaces: `title:"sign in"`.
 - **`get_result`**: `id` (required), `include_html`, `html_max_chars` (default 20000), `include_network`, `include_console`, `max_log_entries` (default 100).
 - **`get_screenshot`**: `id` (required), `max_width` (default 1568, `0` for the original size).
-- **`screenshot_url`**: `url` (required), `save` (default false), `include_screenshot` (default true), `max_width`, `options`.
-- **`start_scan`**: at least one of `urls`, `cidrs` (with `ports`, default `[80, 443]`), `nmap_xml`, `nessus_xml`; `nmap_all_ports`, `hostnames`, `options`.
+- **`screenshot_url`**: `url` (required), `save` (default false), `label` (with `save`), `include_screenshot` (default true), `max_width`, `options`.
+- **`start_scan`**: at least one of `urls`, `cidrs` (with `ports`, default `[80, 443]`), `nmap_xml`, `nessus_xml`; `nmap_all_ports`, `hostnames`, `label`, `options`.
 - **`scan_status`**: `scan_id`, or nothing to list the recent scans.
 - **`delete_result`**: `id` (required).
 
@@ -102,7 +102,12 @@ Tools carry the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `op
 - **nmap**: open ports that nmap identified as a web service (`http`, `https`, `http-proxy`, `http-alt`...), in `http` and `https`. `nmap_all_ports` uses every open port. Use `-sV` so that nmap names the services.
 - **Nessus**: the web servers found by the *Service Detection* plugin, the same filter as `gowitness scan nessus`.
 - Up to 4096 URLs per scan, duplicates removed. Unreachable targets are not stored, so `results_stored` can stay lower than `targets`.
+- Two scans run at once, each with its own Chrome. Up to 20 more wait in a queue (`queued` in `scan_status`), beyond that `start_scan` is refused until some are done. The queue is shared with the [integrations](INTEGRATIONS.md).
 - Scans are tracked in memory: `scan_status` forgets them when the server restarts, their results stay in the database.
+
+### labels
+
+A label (up to 128 characters, e.g. the engagement name) tags the results that a scan stores. `list_results` filters on it, `get_result` shows it and `get_statistics` lists every label with its number of results. Integrations label their results too: `redamon:acme` for the RedAmon project *acme*, for example. Results stored before this feature, or by the CLI, have no label.
 
 ### screenshots
 
@@ -127,6 +132,7 @@ Other gowitness MCP servers wrap the command line. This one runs inside the repo
 - *Scan this list of URLs, follow the scan, then summarise what you found.*
 - *Scan 10.0.0.0/24 on ports 80, 443, 8080 and 8443 through my Burp proxy on http://127.0.0.1:8080.*
 - *Here is my nmap report: screenshot every web service in it and tell me which ones look interesting.*
+- *Which labels exist? Show me the login pages among the results labelled `redamon:acme`.*
 
 ## security
 

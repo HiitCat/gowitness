@@ -13,13 +13,15 @@
 <br>
 
 > [!IMPORTANT]
-> **Fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (v3.2.2) that adds a login, API keys and an MCP server to the report server. Scanning works like upstream.
+> **Fork of [sensepost/gowitness](https://github.com/sensepost/gowitness)** (v3.2.2) that adds a login, API keys, an MCP server and integrations to the report server. Scanning works like upstream.
 
 ## what this fork adds
 
 - **Login**: a single user, `gowitness`. A random password is printed once in the logs on first start.
 - **Settings tab**: change the password, manage API keys, turn API authentication off.
 - **MCP tab**: an [MCP](https://modelcontextprotocol.io) server on `/mcp`, so that an LLM can search the results, look at the screenshots and start scans (URLs, CIDRs, nmap or Nessus exports). It has its own keys and every tool can be turned off. See **[MCP.md](MCP.md)**.
+- **Integrations tab**: services that feed gowitness on their own, each with its own key, its state shown live and a **Sync now** button. For example **[gowitness-redamon-integration](https://github.com/HiitCat/gowitness-redamon-integration)** captures the web services that [RedAmon](https://www.redamon.org) finds. See **[INTEGRATIONS.md](INTEGRATIONS.md)**.
+- **Labels**: scans from the MCP server and from integrations tag their results (an engagement, a project), to filter them later.
 - **Hardening**: CSRF protection, no wildcard CORS, keys cannot change settings. The API docs (`/swagger`) stay public.
 
 <table>
@@ -30,6 +32,9 @@
   <tr>
     <td width="50%"><img src="images/fork-mcp.png" alt="MCP tab with the server switch and MCP keys"><p align="center"><sub>MCP: server switch and MCP keys</sub></p></td>
     <td width="50%"><img src="images/fork-mcp-tools.png" alt="MCP tools that can be turned on or off"><p align="center"><sub>MCP: tools offered to the LLM</sub></p></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="images/fork-integrations.png" alt="Integrations tab with the RedAmon integration scanning during a recon" width="50%"><p align="center"><sub>Integrations: RedAmon feeding gowitness during a recon</sub></p></td>
   </tr>
 </table>
 
@@ -47,7 +52,7 @@ Sign in as `gowitness` with the password from the `generated a password` log lin
 
 ### good to know
 
-- **Keys** go in `X-API-Key: <key>` or `Authorization: Bearer <key>`. API keys (`gw_...`) work on `/api` and `/screenshots`, MCP keys (`gwmcp_...`) only on `/mcp`.
+- **Keys** go in `X-API-Key: <key>` or `Authorization: Bearer <key>`. API keys (`gw_...`) work on `/api` and `/screenshots`, MCP keys (`gwmcp_...`) only on `/mcp`, integration keys (`gwint_...`) only on `/api/integrations/self`.
 - **Lost password**: `sqlite3 gowitness.sqlite3 "delete from auth_users"`, then restart to get a new one in the logs.
 - **Password from the environment**: set `GOWITNESS_PASSWORD_HASH` to a bcrypt hash (`htpasswd -nBC 12 "" | tr -d ':\n'`). It wins over the database and the UI cannot change it.
 - **UI changes**: the UI is prebuilt in `web/ui/dist`. After a change in `web/ui/src`, run `npm ci && npm run build` in `web/ui` before `go build`.
