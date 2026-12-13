@@ -35,7 +35,8 @@
     <td width="50%"><img src="images/fork-mcp-tools.png" alt="MCP tools that can be turned on or off"><p align="center"><sub>MCP: tools offered to the LLM</sub></p></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="images/fork-integrations.png" alt="Integrations tab with the RedAmon integration scanning during a recon" width="50%"><p align="center"><sub>Integrations: RedAmon feeding gowitness during a recon</sub></p></td>
+    <td width="50%"><img src="images/fork-integrations.png" alt="Integrations tab with the RedAmon integration scanning during a recon"><p align="center"><sub>Integrations: RedAmon feeding gowitness during a recon</sub></p></td>
+    <td width="50%"><img src="images/fork-activity.png" alt="Activity tab with scans in progress, their progress and time left"><p align="center"><sub>Activity: scans in progress, integrations, journal</sub></p></td>
   </tr>
 </table>
 
