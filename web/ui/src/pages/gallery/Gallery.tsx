@@ -79,6 +79,7 @@ const GalleryPage = () => {
   const handleLimitChange = (newLimit: string) => {
     setSearchParams(prev => {
       prev.set("limit", newLimit);
+      prev.set("page", "1");
       return prev;
     });
   };
@@ -95,10 +96,12 @@ const GalleryPage = () => {
         currentTechnology.push(tech);
         prev.set(field, currentTechnology.join(","));
       }
+      // back to page 1 in the same update: react-router hands each updater a copy of the
+      // params of the last render, so a second setSearchParams call would drop this change
+      prev.set("page", "1");
 
       return prev;
     });
-    handlePageChange(1); // back to page 1
   };
 
   const handleStatusFilter = (status: string) => {
@@ -112,6 +115,7 @@ const GalleryPage = () => {
         currentStatus.push(status);
         prev.set("status", currentStatus.join(","));
       }
+      prev.set("page", "1");
 
       return prev;
     });
@@ -127,6 +131,7 @@ const GalleryPage = () => {
   const handleToggleShowFailed = () => {
     setSearchParams(prev => {
       prev.set("failed", (!showFailed).toString());
+      prev.set("page", "1");
       return prev;
     });
   };
@@ -260,7 +265,8 @@ const GalleryPage = () => {
 
 
 
-  if (loading) return <WideSkeleton />;
+  // the skeleton only on the first load: later loads keep the filters open
+  if (loading && !gallery) return <WideSkeleton />;
 
   return (
     <div className="space-y-6">
@@ -365,7 +371,7 @@ const GalleryPage = () => {
         </div>
       </div>
 
-      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className={cn("grid gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 transition-opacity", loading && "opacity-50")}>
         {gallery?.map(screenshot => renderGalleryCard(screenshot))}
       </div>
 
