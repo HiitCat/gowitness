@@ -43,6 +43,7 @@ type galleryContent struct {
 //	@Param			technologies	query		string	false	"A comma seperated list of technologies to filter by."
 //	@Param			status			query		string	false	"A comma seperated list of HTTP status codes to filter by."
 //	@Param			perception		query		boolean	false	"Order the results by perception hash."
+//	@Param			sort			query		string	false	"newest (default) or oldest: the order of the capture times."
 //	@Param			failed			query		boolean	false	"Include failed screenshots in the results."
 //	@Success		200				{object}	galleryResponse
 //	@Router			/results/gallery [get]
@@ -69,6 +70,12 @@ func (h *ApiHandler) GalleryHandler(w http.ResponseWriter, r *http.Request) {
 	perceptionSort, err := strconv.ParseBool(perceptionSortValue)
 	if err != nil {
 		perceptionSort = false
+	}
+
+	// capture time order: newest first unless asked otherwise
+	timeOrder := "probed_at DESC, id DESC"
+	if r.URL.Query().Get("sort") == "oldest" {
+		timeOrder = "probed_at ASC, id ASC"
 	}
 
 	// status code filtering
@@ -122,6 +129,7 @@ func (h *ApiHandler) GalleryHandler(w http.ResponseWriter, r *http.Request) {
 	if perceptionSort {
 		query = query.Order("perception_hash_group_id DESC")
 	}
+	query = query.Order(timeOrder) // within a group too, when grouping
 
 	// run the query
 	if err := query.Find(&queryResults).Error; err != nil {

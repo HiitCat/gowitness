@@ -5,7 +5,7 @@ import { Link, useSearchParams } from "react-router";
 import { WideSkeleton } from "@/components/loading";
 import { Badge } from "@/components/ui/badge";
 import {
-  CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, ExternalLinkIcon,
+  ArrowDownWideNarrowIcon, ArrowUpNarrowWideIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, ExternalLinkIcon,
   FilterIcon, GroupIcon, XIcon
 } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -41,6 +41,7 @@ const GalleryPage = () => {
   const selectedCodes = statusFilter.split(",").filter(Boolean);
   // toggles
   const perceptionGroup = searchParams.get("perception") === "true";
+  const sort = searchParams.get("sort") === "oldest" ? "oldest" : "newest";
   const showFailed = searchParams.get("failed") !== "false"; // Default to true
 
   useEffect(() => {
@@ -54,9 +55,9 @@ const GalleryPage = () => {
   useEffect(() => {
     getData(
       setLoading, setGallery, setTotalPages,
-      page, limit, technologyFilter, statusFilter, perceptionGroup, showFailed
+      page, limit, technologyFilter, statusFilter, perceptionGroup, showFailed, sort
     );
-  }, [page, limit, perceptionGroup, statusFilter, technologyFilter, showFailed]);
+  }, [page, limit, perceptionGroup, statusFilter, technologyFilter, showFailed, sort]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -117,6 +118,14 @@ const GalleryPage = () => {
       const current = new Set(prev.get("status")?.split(",").filter(Boolean) || []);
       codes.forEach(c => on ? current.add(c) : current.delete(c));
       prev.set("status", [...current].join(","));
+      prev.set("page", "1");
+      return prev;
+    });
+  };
+
+  const handleToggleSort = () => {
+    setSearchParams(prev => {
+      prev.set("sort", sort === "newest" ? "oldest" : "newest");
       prev.set("page", "1");
       return prev;
     });
@@ -363,6 +372,12 @@ const GalleryPage = () => {
               </Popover>
             );
           })}
+          <Button variant="outline" onClick={handleToggleSort} data-sort={sort} title="Order of the capture times">
+            {sort === "newest"
+              ? <ArrowDownWideNarrowIcon className="mr-2 h-4 w-4" />
+              : <ArrowUpNarrowWideIcon className="mr-2 h-4 w-4" />}
+            {sort === "newest" ? "Newest first" : "Oldest first"}
+          </Button>
           <Button
             variant={perceptionGroup ? "secondary" : "outline"}
             onClick={handleGroupBySimilar}
